@@ -5,7 +5,7 @@ Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permit
 ## Estado y alcance
 
 - **Plataforma:** Linux (prioridad). Windows tiene soporte básico en la búsqueda de Java; macOS no está contemplado.
-- **Versiones:** vanilla modernas con el esquema de argumentos 1.13+ (probado con fixtures de 1.20.1 y 1.21.11). Las versiones 26.x quedan excluidas de la lista de instalación.
+- **Versiones:** vanilla modernas con el esquema de argumentos 1.13+ (probado con fixtures de 1.20.1 y 1.21.11; instalación y lanzamiento real verificados con 1.20.1 en Linux y OpenJDK 25). Las versiones 26.x quedan excluidas de la lista de instalación.
 - **Cuenta:** perfil offline (sin autenticación Microsoft).
 - **Java:** se usa el Java instalado en el sistema; no se descarga ni se gestiona un runtime propio.
 - **Sin soporte todavía:** loaders/mods, assets legacy (`virtual`/`map_to_resources`), extracción de nativas legadas ni reanudación de descargas canceladas.

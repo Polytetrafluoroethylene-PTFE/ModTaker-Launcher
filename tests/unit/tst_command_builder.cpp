@@ -61,6 +61,7 @@ class CommandBuilderTest : public QObject
 
 private slots:
     void buildsLinuxCommand();
+    void builds2641LinuxCommand();
     void addsCustomResolution();
     void buildsWindowsCommand();
     void buildsMacosCommand();
@@ -107,6 +108,43 @@ void CommandBuilderTest::buildsLinuxCommand()
     QCOMPARE(built.arguments.mid(cpIndex + 3), expectedGameArgs);
     QVERIFY(!built.arguments.contains(QStringLiteral("--width")));
     QVERIFY(!built.arguments.contains(QStringLiteral("--demo")));
+}
+
+void CommandBuilderTest::builds2641LinuxCommand()
+{
+    const auto command = buildFor(QStringLiteral("26.4.1.json"), makeEnvironment(QStringLiteral("linux")), defaultPaths());
+    QVERIFY2(command.isOk(), qPrintable(command.error()));
+    const LaunchCommand &built = command.value();
+
+    QCOMPARE(built.arguments.first(), QStringLiteral("-XX:StackShadowPages=32"));
+    QVERIFY(built.arguments.contains(QStringLiteral("--enable-native-access=ALL-UNNAMED")));
+    QVERIFY(built.arguments.contains(QStringLiteral("-Djava.library.path=/instances/demo/natives/java")));
+    QVERIFY(built.arguments.contains(QStringLiteral("-Dorg.lwjgl.system.SharedLibraryExtractPath=/instances/demo/natives/lwjgl")));
+    QVERIFY(!built.arguments.contains(QStringLiteral("-XstartOnFirstThread")));
+    QVERIFY(!built.arguments.contains(QStringLiteral("-Xss1M")));
+    QVERIFY(!built.arguments.contains(QStringLiteral("--demo")));
+
+    const qsizetype cpIndex = built.arguments.indexOf(QStringLiteral("-cp"));
+    QVERIFY(cpIndex >= 0);
+    const QString classpath = built.arguments.at(cpIndex + 1);
+    QVERIFY(classpath.contains(QStringLiteral("org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-linux.jar")));
+    QVERIFY(!classpath.contains(QStringLiteral("natives-windows")));
+    QCOMPARE(classpath.split(QLatin1Char(':')).size(), 68);
+    QCOMPARE(built.arguments.at(cpIndex + 2), QStringLiteral("net.minecraft.client.main.Main"));
+
+    const QStringList expectedGameArgs = {
+        QStringLiteral("--username"), QStringLiteral("Notch"),
+        QStringLiteral("--version"), QStringLiteral("26.4.1"),
+        QStringLiteral("--gameDir"), QStringLiteral("/instances/demo/game"),
+        QStringLiteral("--assetsDir"), QStringLiteral("/game/assets"),
+        QStringLiteral("--assetIndex"), QStringLiteral("36"),
+        QStringLiteral("--uuid"), QStringLiteral("b50ad385-829d-3141-a216-7e7d7539ba7f"),
+        QStringLiteral("--accessToken"), QStringLiteral("0"),
+        QStringLiteral("--clientId"), QString(),
+        QStringLiteral("--xuid"), QString(),
+        QStringLiteral("--versionType"), QStringLiteral("release"),
+    };
+    QCOMPARE(built.arguments.mid(cpIndex + 3), expectedGameArgs);
 }
 
 void CommandBuilderTest::addsCustomResolution()

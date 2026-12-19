@@ -9,6 +9,9 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -114,6 +117,7 @@ private slots:
     void installsVersionFromManifest();
     void cancelsInstallation();
     void persistsSettings();
+    void filtersInstallVersions();
 };
 
 void MainWindowTest::launchesInstalledVersionWithFakeJava()
@@ -344,6 +348,48 @@ void MainWindowTest::persistsSettings()
         QCOMPARE(javaEdit->text(), fakeJava);
         QCOMPARE(installVersionCombo->currentText(), QStringLiteral("1.20.1"));
     }
+}
+
+void MainWindowTest::filtersInstallVersions()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+
+    auto entry = [&server](const QString &id, const QString &type) {
+        return QJsonObject{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("type"), type},
+            {QStringLiteral("url"), server.url(QStringLiteral("/version.json")).toString()},
+            {QStringLiteral("sha1"), QStringLiteral("0000000000000000000000000000000000000000")},
+        };
+    };
+    const QJsonArray versions{
+        entry(QStringLiteral("26.4.1"), QStringLiteral("release")),
+        entry(QStringLiteral("26.4.1-rc-1"), QStringLiteral("snapshot")),
+        entry(QStringLiteral("1.21.11"), QStringLiteral("release")),
+        entry(QStringLiteral("25.2"), QStringLiteral("release")),
+        entry(QStringLiteral("1.12.2"), QStringLiteral("release")),
+        entry(QStringLiteral("24w14a"), QStringLiteral("snapshot")),
+    };
+    const QJsonObject manifest{
+        {QStringLiteral("latest"), QJsonObject{{QStringLiteral("release"), QStringLiteral("26.4.1")},
+                                               {QStringLiteral("snapshot"), QStringLiteral("26.4.1-rc-1")}}},
+        {QStringLiteral("versions"), versions},
+    };
+    server.addFile(QStringLiteral("/manifest.json"), QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
+    InstallOptions options;
+    options.manifestUrl = server.url(QStringLiteral("/manifest.json"));
+    MainWindow window(nullptr, options, settingsPath);
+
+    auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
+    QVERIFY(installVersionCombo);
+    QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 2, 5000);
+    QCOMPARE(installVersionCombo->itemText(0), QStringLiteral("26.4.1"));
+    QCOMPARE(installVersionCombo->itemText(1), QStringLiteral("1.21.11"));
 }
 
 QTEST_MAIN(MainWindowTest)

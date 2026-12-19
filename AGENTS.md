@@ -36,8 +36,8 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 ## Alcance y prioridades
 
 - Prioridad Linux; Windows solo básico y macOS ignorado.
-- Vanilla moderno (1.13+, fixtures 1.20.1 y 1.21.11), perfil offline, Java del sistema.
-- No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy, versiones 26.x ni reanudación de descargas canceladas.
+- Vanilla moderno (1.13+ y 26.x; fixtures 1.20.1, 1.21.11 y 26.4.1), perfil offline, Java del sistema.
+- No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy ni reanudación de descargas canceladas.
 
 ## Directorios que no se tocan
 

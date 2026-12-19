@@ -72,6 +72,7 @@ class LibrariesTest : public QObject
 private slots:
     void mavenCoordinateBuildsRelativePath();
     void resolves1201OnLinux();
+    void resolves2641OnLinux();
     void resolves12111OnWindows();
     void resolves12111OnMacos();
     void legacyNativesUseArchAndStayOffClasspath();
@@ -126,6 +127,27 @@ void LibrariesTest::resolves1201OnLinux()
         QVERIFY(!artifact.url.isEmpty());
         QVERIFY(!artifact.sha1.isEmpty());
         QVERIFY(artifact.size > 0);
+    }
+}
+
+void LibrariesTest::resolves2641OnLinux()
+{
+    const auto version = loadVersion(QStringLiteral("26.4.1.json"));
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+
+    const auto resolved = resolveLibraries(version.value().libraries, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY2(resolved.isOk(), qPrintable(resolved.error()));
+    const ResolvedLibraries &libraries = resolved.value();
+
+    QCOMPARE(libraries.classpath.size(), 67);
+    QVERIFY(libraries.nativeJars.isEmpty());
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("com.mojang:jtracy:1.14.42:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("org.lwjgl:lwjgl:3.4.3-mojang:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("at.yawk.lz4:lz4-java:1.12.1-mojang")) != nullptr);
+
+    for (const ResolvedArtifact &artifact : libraries.classpath) {
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-windows")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-macos")), qPrintable(artifact.name));
     }
 }
 

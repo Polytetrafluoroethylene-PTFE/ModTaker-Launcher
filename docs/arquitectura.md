@@ -22,7 +22,7 @@ ModTaker-Launcher separa un núcleo independiente de la interfaz (`modtaker_core
 
 ### Instalación
 
-1. La ventana pide el manifiesto al abrirse y rellena el combo con las releases modernas (1.13–1.2x).
+1. La ventana pide el manifiesto al abrirse y rellena el combo con las releases modernas (1.13+ y 26.x+). En 26.x se ignoran los argumentos `default-user-jvm` del manifiesto porque el Java lo elige el usuario.
 2. Al pulsar **Instalar**, `VersionInstaller` descarga el JSON de la versión, el índice de assets y todos los archivos del juego, mostrando progreso en la barra.
 3. Al terminar, la UI refresca las versiones instaladas y selecciona la recién instalada.
 

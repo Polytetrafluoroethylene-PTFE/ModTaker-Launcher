@@ -344,8 +344,8 @@ void MainWindow::populateInstallVersions()
         : m_installVersionCombo->currentText();
     m_installVersionCombo->blockSignals(true);
     m_installVersionCombo->clear();
-    // The version parser supports the 1.13+ arguments format; later schemes such as 26.x are not supported yet.
-    static const QRegularExpression modernRelease(QStringLiteral("^1\\.(1[3-9]|2[0-9])(\\.|$)"));
+    // The version parser supports the 1.13+ arguments format, including the 26.x scheme.
+    static const QRegularExpression modernRelease(QStringLiteral("^(1\\.(1[3-9]|[2-9][0-9])|2[6-9]|[3-9][0-9])(\\.|$)"));
     for (const VersionEntry &entry : m_installer->manifest().versions) {
         if (entry.type == QStringLiteral("release") && modernRelease.match(entry.id).hasMatch()) {
             m_installVersionCombo->addItem(entry.id);

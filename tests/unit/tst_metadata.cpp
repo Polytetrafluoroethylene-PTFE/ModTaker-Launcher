@@ -34,6 +34,7 @@ private slots:
     void rejectsInvalidManifest();
     void parses1201Version();
     void parses12111Version();
+    void parses2641Version();
     void rejectsVersionWithoutArguments();
     void rejectsMalformedLibrary();
     void rejectsInvalidJson();
@@ -140,6 +141,37 @@ void MetadataTest::parses12111Version()
     QCOMPARE(info.libraries.first().name, QStringLiteral("at.yawk.lz4:lz4-java:1.8.1"));
     QVERIFY(info.libraries.first().artifact.has_value());
     QCOMPARE(info.libraries.first().artifact->size, qint64(683071));
+}
+
+void MetadataTest::parses2641Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("26.4.1.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("26.4.1"));
+    QCOMPARE(info.type, QStringLiteral("release"));
+    QCOMPARE(info.assets, QStringLiteral("36"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("36"));
+    QCOMPARE(info.assetIndex.sha1, QStringLiteral("0ce67b61b37acccf33b9851b92095c2b8343f9a9"));
+    QCOMPARE(info.assetIndex.size, qint64(626816));
+    QCOMPARE(info.assetIndex.totalSize, qint64(485393412));
+    QCOMPARE(info.client.sha1, QStringLiteral("c51ee711a01fe08367403248f57ab6be85b372ac"));
+    QCOMPARE(info.client.size, qint64(42629497));
+    QCOMPARE(info.javaVersion.majorVersion, 25);
+    QCOMPARE(info.javaVersion.component, QStringLiteral("java-runtime-epsilon"));
+    QCOMPARE(info.libraries.size(), 115);
+    QCOMPARE(info.arguments.jvm.size(), 15);
+    QCOMPARE(info.arguments.game.size(), 26);
+    QCOMPARE(info.libraries.first().name, QStringLiteral("at.yawk.lz4:lz4-java:1.12.1-mojang"));
+    QVERIFY(info.libraries.first().artifact.has_value());
+    QCOMPARE(info.libraries.first().artifact->size, qint64(911015));
+    QCOMPARE(info.arguments.jvm.at(3).values, QStringList{QStringLiteral("-XX:StackShadowPages=32")});
+    QCOMPARE(info.arguments.jvm.at(4).values, QStringList{QStringLiteral("--enable-native-access=ALL-UNNAMED")});
+    QVERIFY(info.arguments.game.at(20).rules.first().features.contains(QStringLiteral("is_demo_user")));
 }
 
 void MetadataTest::rejectsVersionWithoutArguments()

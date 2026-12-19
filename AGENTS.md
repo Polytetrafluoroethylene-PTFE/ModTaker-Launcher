@@ -40,4 +40,4 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 ## Directorios que no se tocan
 
 - `build/`, `cmake-build-debug/`, `.idea/` — artefactos locales; no editar ni borrar salvo petición expresa.
-- El repo no usa git actualmente; no inicializarlo ni hacer commits por iniciativa propia.
+- No hacer commits ni push por iniciativa propia.

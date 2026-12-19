@@ -1,0 +1,43 @@
+# AGENTS.md
+
+Guía para agentes que trabajen en ModTaker-Launcher.
+
+## Stack y targets
+
+- C++20, Qt 6.8+ Widgets (sin QML), CMake 3.21+.
+- `modtaker_core` (librería estática en `src/core/`): solo Qt Core y Network. No debe incluir cabeceras de Widgets.
+- `ModTakerLauncher` (`src/main.cpp` + `src/ui/`): ejecutable Qt Widgets.
+- Tests de Qt Test en `tests/unit/`, registrados con `add_modtaker_test` en `CMakeLists.txt`; `tst_main_window` se registra aparte con `QT_QPA_PLATFORM=offscreen`.
+
+## Comandos
+
+```bash
+./build.sh                                   # CMake Debug en ./build + build + ctest
+cmake --build build -j"$(nproc)"             # reconstruir
+ctest --test-dir build --output-on-failure   # ejecutar tests
+./build/bin/tst_version_installer            # ejecutar un test concreto
+QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test de la app
+```
+
+## Convenciones
+
+- Errores esperables mediante `Result<T>` (`src/core/common/result.hpp`), sin excepciones.
+- `Environment` es inyectable en las reglas; en producción se usa `Environment::current()`.
+- `LibraryResolver` separa classpath y `nativeJars` (las nativas modernas van al classpath).
+- `CommandBuilder` es una función pura: los placeholders desconocidos y features no implementadas son error.
+- `GameProcess` usa `QProcess` sin shell y emite `started`, `outputReceived`, `finished` y `failed`.
+- Descargas: comprobar tamaño + SHA1, escribir a `.part`, verificar y renombrar; borrar `.part` al fallar. URLs base configurables vía `InstallOptions` para tests.
+- Comentarios solo para el “por qué” no evidente, en una línea.
+- Lógica no trivial (ramas, bucles, parsers, red, seguridad) lleva test. Los tests de red usan el servidor HTTP local de `tests/unit/http_test_server.hpp`; los de UI, Java falso y `QT_QPA_PLATFORM=offscreen`.
+- Cada archivo `.cpp`/`.hpp` de `src/` y `tests/` empieza con las dos líneas SPDX (`GPL-3.0-or-later`).
+
+## Alcance y prioridades
+
+- Prioridad Linux; Windows solo básico y macOS ignorado.
+- Vanilla moderno (1.13+, fixtures 1.20.1 y 1.21.11), perfil offline, Java del sistema.
+- No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy, versiones 26.x, persistencia de settings ni cancelación/reanudación de descargas.
+
+## Directorios que no se tocan
+
+- `build/`, `cmake-build-debug/`, `.idea/` — artefactos locales; no editar ni borrar salvo petición expresa.
+- El repo no usa git actualmente; no inicializarlo ni hacer commits por iniciativa propia.

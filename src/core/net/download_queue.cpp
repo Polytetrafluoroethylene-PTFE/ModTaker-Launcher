@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 ModTaker-Launcher contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "download_queue.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QNetworkRequest>
+#include <QTimer>
+
+namespace modtaker {
+
+namespace {
+
+bool computeSha1(const QString &path, QString *output)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    while (!file.atEnd()) {
+        const QByteArray chunk = file.read(1 << 20);
+        if (chunk.isEmpty() && file.error() != QFileDevice::NoError) {
+            return false;
+        }
+        hash.addData(chunk);
+    }
+    *output = QString::fromLatin1(hash.result().toHex());
+    return true;
+}
+
+bool fileIsValid(const QString &path, const QString &sha1, qint64 size)
+{
+    const QFileInfo info(path);
+    if (!info.isFile()) {
+        return false;
+    }
+    if (size >= 0 && info.size() != size) {
+        return false;
+    }
+
+    QString actualSha1;
+    if (!computeSha1(path, &actualSha1)) {
+        return false;
+    }
+    return actualSha1.compare(sha1, Qt::CaseInsensitive) == 0;
+}
+
+QString partPathFor(const QString &destinationPath)
+{
+    return destinationPath + QStringLiteral(".part");
+}
+
+} // namespace
+
+DownloadQueue::DownloadQueue(QObject *parent)
+    : QObject(parent)
+{
+}
+
+DownloadQueue::~DownloadQueue()
+{
+    cleanupActive();
+}
+
+bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
+{
+    if (m_running) {
+        m_errorString = QStringLiteral("A download is already running");
+        return false;
+    }
+
+    m_pending.clear();
+    m_nextIndex = 0;
+    m_activeCount = 0;
+    m_completedBytes = 0;
+    m_totalBytes = 0;
+    m_failed = false;
+    m_errorString.clear();
+    m_maxConcurrent = qMax(1, maxConcurrent);
+
+    for (const DownloadItem &item : items) {
+        if (!item.url.isValid() || item.url.isEmpty()) {
+            m_errorString = QStringLiteral("Invalid download URL");
+            return false;
+        }
+        if (item.destinationPath.isEmpty()) {
+            m_errorString = QStringLiteral("Download destination path is empty");
+            return false;
+        }
+        if (item.sha1.isEmpty()) {
+            m_errorString = QStringLiteral("Expected SHA1 is missing for %1").arg(item.url.toString());
+            return false;
+        }
+
+        if (item.size >= 0) {
+            m_totalBytes += item.size;
+        }
+        if (fileIsValid(item.destinationPath, item.sha1, item.size)) {
+            const qint64 existingSize = QFileInfo(item.destinationPath).size();
+            m_completedBytes += existingSize;
+            if (item.size < 0) {
+                m_totalBytes += existingSize;
+            }
+            continue;
+        }
+        m_pending.append(item);
+    }
+
+    m_running = true;
+    m_network.clearAccessCache();
+    emit progress(m_completedBytes, m_totalBytes);
+
+    if (m_pending.isEmpty()) {
+        QTimer::singleShot(0, this, [this]() {
+            if (m_running && !m_failed) {
+                m_running = false;
+                emit finished();
+            }
+        });
+        return true;
+    }
+
+    startNext();
+    return true;
+}
+
+void DownloadQueue::startNext()
+{
+    if (m_failed) {
+        return;
+    }
+
+    while (m_activeCount < m_maxConcurrent && m_nextIndex < m_pending.size()) {
+        launch(m_pending.at(m_nextIndex++));
+        if (m_failed) {
+            return;
+        }
+    }
+
+    if (m_activeCount == 0 && m_nextIndex >= m_pending.size() && m_running) {
+        m_running = false;
+        emit finished();
+    }
+}
+
+void DownloadQueue::launch(const DownloadItem &item)
+{
+    const QString partPath = partPathFor(item.destinationPath);
+    if (!QDir().mkpath(QFileInfo(item.destinationPath).absolutePath())) {
+        fail(QStringLiteral("Cannot create directory for %1").arg(item.destinationPath));
+        return;
+    }
+
+    auto *file = new QFile(partPath);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        const QString message = QStringLiteral("Cannot write %1: %2").arg(partPath, file->errorString());
+        delete file;
+        fail(message);
+        return;
+    }
+
+    QNetworkRequest request(item.url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setRawHeader("User-Agent", "ModTakerLauncher/0.1.0");
+    QNetworkReply *reply = m_network.get(request);
+
+    ActiveDownload active;
+    active.item = item;
+    active.file = file;
+    m_activeDownloads.insert(reply, active);
+    ++m_activeCount;
+
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply]() { handleReadyRead(reply); });
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() { handleReplyFinished(reply); });
+}
+
+void DownloadQueue::handleReadyRead(QNetworkReply *reply)
+{
+    auto it = m_activeDownloads.find(reply);
+    if (it == m_activeDownloads.end()) {
+        return;
+    }
+
+    const QByteArray chunk = reply->readAll();
+    if (chunk.isEmpty()) {
+        return;
+    }
+
+    const qint64 written = it.value().file->write(chunk);
+    if (written != chunk.size()) {
+        fail(QStringLiteral("Failed to write %1: %2").arg(it.value().item.destinationPath, it.value().file->errorString()));
+        return;
+    }
+
+    it.value().received += written;
+    m_completedBytes += written;
+    if (it.value().item.size < 0) {
+        m_totalBytes += written;
+    }
+    emit progress(m_completedBytes, m_totalBytes);
+}
+
+void DownloadQueue::handleReplyFinished(QNetworkReply *reply)
+{
+    auto it = m_activeDownloads.find(reply);
+    if (it == m_activeDownloads.end()) {
+        reply->deleteLater();
+        return;
+    }
+
+    const ActiveDownload active = it.value();
+    const QNetworkReply::NetworkError networkError = reply->error();
+    const QString networkErrorString = reply->errorString();
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    m_activeDownloads.erase(it);
+    --m_activeCount;
+
+    active.file->close();
+    delete active.file;
+    reply->deleteLater();
+
+    const QString partPath = partPathFor(active.item.destinationPath);
+    if (networkError != QNetworkReply::NoError) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("Download failed for %1: %2").arg(active.item.url.toString(), networkErrorString));
+        return;
+    }
+    if (httpStatus != 0 && httpStatus != 200) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("HTTP %1 downloading %2").arg(httpStatus).arg(active.item.url.toString()));
+        return;
+    }
+
+    const QFileInfo partInfo(partPath);
+    if (!partInfo.isFile()) {
+        fail(QStringLiteral("Download produced no file for %1").arg(active.item.url.toString()));
+        return;
+    }
+    if (active.item.size >= 0 && partInfo.size() != active.item.size) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("Size mismatch for %1: expected %2 bytes, got %3")
+                 .arg(active.item.url.toString())
+                 .arg(active.item.size)
+                 .arg(partInfo.size()));
+        return;
+    }
+
+    QString actualSha1;
+    if (!computeSha1(partPath, &actualSha1)
+        || actualSha1.compare(active.item.sha1, Qt::CaseInsensitive) != 0) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("SHA1 mismatch for %1: expected %2, got %3")
+                 .arg(active.item.url.toString(), active.item.sha1, actualSha1));
+        return;
+    }
+
+    if (QFileInfo::exists(active.item.destinationPath) && !QFile::remove(active.item.destinationPath)) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("Cannot replace %1").arg(active.item.destinationPath));
+        return;
+    }
+    if (!QFile::rename(partPath, active.item.destinationPath)) {
+        QFile::remove(partPath);
+        fail(QStringLiteral("Cannot move %1 to %2").arg(partPath, active.item.destinationPath));
+        return;
+    }
+
+    startNext();
+}
+
+void DownloadQueue::fail(const QString &message)
+{
+    if (m_failed) {
+        return;
+    }
+    m_failed = true;
+    m_errorString = message;
+    cleanupActive();
+    m_pending.clear();
+    m_nextIndex = 0;
+    m_activeCount = 0;
+    m_running = false;
+    emit failed(message);
+}
+
+void DownloadQueue::cleanupActive()
+{
+    const QList<QNetworkReply *> replies = m_activeDownloads.keys();
+    for (QNetworkReply *reply : replies) {
+        const ActiveDownload active = m_activeDownloads.take(reply);
+        QObject::disconnect(reply, nullptr, this, nullptr);
+        if (active.file != nullptr) {
+            active.file->close();
+            delete active.file;
+        }
+        QFile::remove(partPathFor(active.item.destinationPath));
+        reply->abort();
+        reply->deleteLater();
+    }
+    m_activeDownloads.clear();
+}
+
+} // namespace modtaker

@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 ModTaker-Launcher contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <QtTest>
+
+#include <QJsonArray>
+#include <algorithm>
+#include "fixture_utils.hpp"
+#include "meta/version_info.hpp"
+#include "meta/version_manifest.hpp"
+
+using namespace modtaker;
+
+namespace {
+
+QJsonObject loadVersionObject(const QString &name)
+{
+    auto fixture = testutil::loadFixture(QStringLiteral("mojang/") + name);
+    if (!fixture) {
+        qWarning() << fixture.error();
+        return {};
+    }
+    return fixture.value();
+}
+
+} // namespace
+
+class MetadataTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void parsesManifest();
+    void rejectsInvalidManifest();
+    void parses1201Version();
+    void parses12111Version();
+    void rejectsVersionWithoutArguments();
+    void rejectsMalformedLibrary();
+    void rejectsInvalidJson();
+};
+
+void MetadataTest::parsesManifest()
+{
+    const auto root = testutil::loadFixture(QStringLiteral("mojang/version_manifest_v2.json"));
+    QVERIFY2(root.isOk(), qPrintable(root.error()));
+
+    const auto manifest = VersionManifest::fromJson(root.value());
+    QVERIFY2(manifest.isOk(), qPrintable(manifest.error()));
+
+    QCOMPARE(manifest.value().latestRelease, QStringLiteral("26.4.1"));
+    QCOMPARE(manifest.value().latestSnapshot, QStringLiteral("26.4.1"));
+    QCOMPARE(manifest.value().versions.size(), 936);
+
+    const auto it = std::find_if(manifest.value().versions.cbegin(), manifest.value().versions.cend(),
+                                 [](const VersionEntry &entry) { return entry.id == QStringLiteral("1.20.1"); });
+    QVERIFY(it != manifest.value().versions.cend());
+    QCOMPARE(it->type, QStringLiteral("release"));
+    QCOMPARE(it->sha1, QStringLiteral("7d22ec1fc932b4fcd0606ad7d076e47c31bb98c9"));
+    QVERIFY(it->url.endsWith(QStringLiteral("/7d22ec1fc932b4fcd0606ad7d076e47c31bb98c9/1.20.1.json")));
+}
+
+void MetadataTest::rejectsInvalidManifest()
+{
+    auto missingLatest = VersionManifest::fromJson(QJsonObject{});
+    QVERIFY(!missingLatest.isOk());
+    QVERIFY(missingLatest.error().contains(QStringLiteral("latest")));
+
+    const QJsonObject root = loadVersionObject(QStringLiteral("version_manifest_v2.json"));
+    QVERIFY(!root.isEmpty());
+
+    QJsonObject broken = root;
+    QJsonArray versions = broken.value(QStringLiteral("versions")).toArray();
+    QJsonObject first = versions.at(0).toObject();
+    first.remove(QStringLiteral("url"));
+    versions.replace(0, first);
+    broken.insert(QStringLiteral("versions"), versions);
+
+    const auto result = VersionManifest::fromJson(broken);
+    QVERIFY(!result.isOk());
+    QVERIFY(result.error().contains(QStringLiteral("versions[0].url")));
+}
+
+void MetadataTest::parses1201Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("1.20.1"));
+    QCOMPARE(info.type, QStringLiteral("release"));
+    QCOMPARE(info.mainClass, QStringLiteral("net.minecraft.client.main.Main"));
+    QCOMPARE(info.assets, QStringLiteral("5"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("5"));
+    QCOMPARE(info.assetIndex.sha1, QStringLiteral("ef481936bccc3dc35f79e95357c2e5d8ea968935"));
+    QCOMPARE(info.assetIndex.size, qint64(413267));
+    QCOMPARE(info.assetIndex.totalSize, qint64(654743154));
+    QCOMPARE(info.client.sha1, QStringLiteral("0c3ec587af28e5a785c0b4a7b8a30f9a8f78f838"));
+    QCOMPARE(info.client.size, qint64(23028853));
+    QCOMPARE(info.javaVersion.majorVersion, 17);
+    QCOMPARE(info.javaVersion.component, QStringLiteral("java-runtime-gamma"));
+    QCOMPARE(info.libraries.size(), 88);
+    QCOMPARE(info.arguments.jvm.size(), 11);
+    QCOMPARE(info.arguments.game.size(), 28);
+
+    const auto &firstLibrary = info.libraries.first();
+    QCOMPARE(firstLibrary.name, QStringLiteral("ca.weblite:java-objc-bridge:1.1"));
+    QVERIFY(firstLibrary.artifact.has_value());
+    QCOMPARE(firstLibrary.artifact->path, QStringLiteral("ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar"));
+    QCOMPARE(firstLibrary.rules.size(), 1);
+    QVERIFY(firstLibrary.rules.first().os.has_value());
+    QCOMPARE(firstLibrary.rules.first().os->name, QStringLiteral("osx"));
+
+    const auto &firstGame = info.arguments.game.at(0);
+    const auto &secondGame = info.arguments.game.at(1);
+    QVERIFY(firstGame.rules.isEmpty());
+    QCOMPARE(firstGame.values, QStringList{QStringLiteral("--username")});
+    QVERIFY(secondGame.rules.isEmpty());
+    QCOMPARE(secondGame.values, QStringList{QStringLiteral("${auth_player_name}")});
+}
+
+void MetadataTest::parses12111Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.21.11.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("1.21.11"));
+    QCOMPARE(info.javaVersion.majorVersion, 21);
+    QCOMPARE(info.javaVersion.component, QStringLiteral("java-runtime-delta"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("29"));
+    QCOMPARE(info.libraries.size(), 107);
+    QCOMPARE(info.arguments.jvm.size(), 11);
+    QCOMPARE(info.arguments.game.size(), 26);
+    QCOMPARE(info.libraries.first().name, QStringLiteral("at.yawk.lz4:lz4-java:1.8.1"));
+    QVERIFY(info.libraries.first().artifact.has_value());
+    QCOMPARE(info.libraries.first().artifact->size, qint64(683071));
+}
+
+void MetadataTest::rejectsVersionWithoutArguments()
+{
+    QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
+    QVERIFY(!root.isEmpty());
+    root.remove(QStringLiteral("arguments"));
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY(!version.isOk());
+    QVERIFY(version.error().contains(QStringLiteral("arguments")));
+}
+
+void MetadataTest::rejectsMalformedLibrary()
+{
+    QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
+    QVERIFY(!root.isEmpty());
+
+    QJsonArray libraries = root.value(QStringLiteral("libraries")).toArray();
+    libraries.replace(0, QJsonObject{{QStringLiteral("name"), QStringLiteral("example:broken:1.0")}});
+    root.insert(QStringLiteral("libraries"), libraries);
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY(!version.isOk());
+    QVERIFY(version.error().contains(QStringLiteral("libraries[0].downloads")));
+}
+
+void MetadataTest::rejectsInvalidJson()
+{
+    const auto malformed = parseJsonObject(QByteArrayLiteral("{\"latest\":"));
+    QVERIFY(!malformed.isOk());
+    QVERIFY(malformed.error().contains(QStringLiteral("Invalid JSON")));
+
+    const auto notObject = parseJsonObject(QByteArrayLiteral("[]"));
+    QVERIFY(!notObject.isOk());
+    QVERIFY(notObject.error().contains(QStringLiteral("object")));
+}
+
+QTEST_GUILESS_MAIN(MetadataTest)
+
+#include "tst_metadata.moc"

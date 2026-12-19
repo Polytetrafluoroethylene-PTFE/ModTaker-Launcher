@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 ModTaker-Launcher contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <QtTest>
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+
+#include "http_test_server.hpp"
+#include "install/version_installer.hpp"
+#include "install_test_fixture.hpp"
+
+using namespace modtaker;
+
+namespace {
+
+QByteArray readAll(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    return file.readAll();
+}
+
+void writeAll(const QString &path, const QByteArray &data)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        qWarning("Cannot write %s", qPrintable(path));
+        return;
+    }
+    file.write(data);
+}
+
+InstallOptions optionsFor(const FakeInstallFixture &fixture)
+{
+    InstallOptions options;
+    options.manifestUrl = fixture.manifestUrl;
+    options.resourcesBaseUrl = fixture.resourcesBaseUrl;
+    return options;
+}
+
+QString assetPath(const QDir &root, const QString &hash)
+{
+    return root.filePath(QStringLiteral("assets/objects/") + hash.left(2) + QLatin1Char('/') + hash);
+}
+
+void verifyInstalledFixture(const QDir &root, const FakeInstallFixture &fixture, const TestHttpServer &server)
+{
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"))), fixture.versionJson);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"))), fixture.clientJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.libraryPath)), fixture.libraryJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("assets/indexes/test-assets.json"))), fixture.assetIndex);
+    QCOMPARE(readAll(assetPath(root, fixture.assetHash1)), fixture.assetData1);
+    QCOMPARE(readAll(assetPath(root, fixture.assetHash2)), fixture.assetData2);
+
+    QCOMPARE(server.requestCount(QStringLiteral("/version.json")), 1);
+    QCOMPARE(server.requestCount(QStringLiteral("/assets/index.json")), 1);
+    QCOMPARE(server.requestCount(QStringLiteral("/client.jar")), 1);
+    QCOMPARE(server.requestCount(QStringLiteral("/libraries/demo-1.0.jar")), 1);
+    QCOMPARE(server.requestCount(QStringLiteral("/resources/") + fixture.assetHash1.left(2) + QLatin1Char('/')
+                                 + fixture.assetHash1),
+             1);
+    QCOMPARE(server.requestCount(QStringLiteral("/resources/") + fixture.assetHash2.left(2) + QLatin1Char('/')
+                                 + fixture.assetHash2),
+             1);
+}
+
+} // namespace
+
+class VersionInstallerTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void fetchesManifestAndInstalls();
+    void reinstallSkipsValidFilesAndRepairsCorrupt();
+    void autoFetchesManifestOnInstall();
+    void failsOnUnknownVersion();
+    void failsOnCorruptDownloadAndCleansPart();
+    void reportsManifestErrors();
+};
+
+void VersionInstallerTest::fetchesManifestAndInstalls()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    QSignalSpy manifestFailedSpy(&installer, &VersionInstaller::manifestFailed);
+    installer.fetchManifest();
+    QTRY_VERIFY_WITH_TIMEOUT(manifestSpy.count() == 1 || manifestFailedSpy.count() == 1, 5000);
+    QCOMPARE(manifestFailedSpy.count(), 0);
+    QCOMPARE(manifestSpy.count(), 1);
+    QCOMPARE(installer.manifest().latestRelease, fixture.versionId);
+    QCOMPARE(installer.manifest().versions.size(), 1);
+    QVERIFY(!installer.isBusy());
+
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QSignalSpy progressSpy(&installer, &VersionInstaller::progress);
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(finishedSpy.at(0).at(0).toString(), fixture.versionId);
+    QVERIFY(!installer.isBusy());
+
+    verifyInstalledFixture(root, fixture, server);
+    const qint64 expectedTotal = fixture.clientJar.size() + fixture.libraryJar.size()
+        + fixture.assetData1.size() + fixture.assetData2.size();
+    QVERIFY(!progressSpy.isEmpty());
+    const QList<QVariant> lastProgress = progressSpy.last();
+    QCOMPARE(lastProgress.at(0).toLongLong(), expectedTotal);
+    QCOMPARE(lastProgress.at(1).toLongLong(), expectedTotal);
+}
+
+void VersionInstallerTest::reinstallSkipsValidFilesAndRepairsCorrupt()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 1);
+
+    server.resetRequests();
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 2 || failedSpy.count() >= 1, 10000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 2);
+    QCOMPARE(server.totalRequests(), 0);
+
+    const QString corruptAsset = assetPath(root, fixture.assetHash2);
+    writeAll(corruptAsset, QByteArrayLiteral("corrupt"));
+    server.resetRequests();
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 3 || failedSpy.count() >= 1, 10000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 3);
+    QCOMPARE(server.requestCount(QStringLiteral("/resources/") + fixture.assetHash2.left(2) + QLatin1Char('/')
+                                 + fixture.assetHash2),
+             1);
+    QCOMPARE(server.requestCount(QStringLiteral("/client.jar")), 0);
+    QCOMPARE(readAll(corruptAsset), fixture.assetData2);
+}
+
+void VersionInstallerTest::autoFetchesManifestOnInstall()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(manifestSpy.count(), 0);
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"))), fixture.clientJar);
+}
+
+void VersionInstallerTest::failsOnUnknownVersion()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    installer.fetchManifest();
+    QTRY_VERIFY_WITH_TIMEOUT(manifestSpy.count() == 1, 5000);
+
+    QVERIFY(!installer.install(temp.path(), QStringLiteral("9.9.9")));
+    QVERIFY(installer.errorString().contains(QStringLiteral("9.9.9")));
+    QVERIFY(!installer.isBusy());
+
+    VersionInstaller freshInstaller(optionsFor(fixture));
+    QSignalSpy failedSpy(&freshInstaller, &VersionInstaller::failed);
+    QSignalSpy finishedSpy(&freshInstaller, &VersionInstaller::finished);
+    QVERIFY(freshInstaller.install(temp.path(), QStringLiteral("9.9.9")));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 5000);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("9.9.9")));
+    QVERIFY(!freshInstaller.isBusy());
+}
+
+void VersionInstallerTest::failsOnCorruptDownloadAndCleansPart()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+    server.addFile(QStringLiteral("/client.jar"), QByteArrayLiteral("tampered-client"));
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("SHA1")));
+
+    const QString jarPath = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"));
+    QVERIFY(!QFileInfo::exists(jarPath));
+    QVERIFY(!QFileInfo::exists(jarPath + QStringLiteral(".part")));
+    QVERIFY(!installer.isBusy());
+}
+
+void VersionInstallerTest::reportsManifestErrors()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    server.addFile(QStringLiteral("/bad-manifest.json"), QByteArrayLiteral("not json"));
+
+    InstallOptions options;
+    options.manifestUrl = server.url(QStringLiteral("/bad-manifest.json"));
+    VersionInstaller installer(options);
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::manifestFailed);
+    installer.fetchManifest();
+    QTRY_VERIFY_WITH_TIMEOUT(manifestSpy.count() == 1 || failedSpy.count() == 1, 5000);
+    QCOMPARE(manifestSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("manifest")));
+    QVERIFY(!installer.isBusy());
+
+    InstallOptions missingOptions;
+    missingOptions.manifestUrl = server.url(QStringLiteral("/missing.json"));
+    VersionInstaller missingInstaller(missingOptions);
+    QSignalSpy missingFailedSpy(&missingInstaller, &VersionInstaller::manifestFailed);
+    missingInstaller.fetchManifest();
+    QTRY_VERIFY_WITH_TIMEOUT(missingFailedSpy.count() == 1, 5000);
+    QVERIFY(!missingFailedSpy.at(0).at(0).toString().isEmpty());
+}
+
+QTEST_GUILESS_MAIN(VersionInstallerTest)
+
+#include "tst_version_installer.moc"

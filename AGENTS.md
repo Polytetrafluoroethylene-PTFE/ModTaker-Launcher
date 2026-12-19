@@ -26,7 +26,9 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 - `LibraryResolver` separa classpath y `nativeJars` (las nativas modernas van al classpath).
 - `CommandBuilder` es una función pura: los placeholders desconocidos y features no implementadas son error.
 - `GameProcess` usa `QProcess` sin shell y emite `started`, `outputReceived`, `finished` y `failed`.
-- Descargas: comprobar tamaño + SHA1, escribir a `.part`, verificar y renombrar; borrar `.part` al fallar. URLs base configurables vía `InstallOptions` para tests.
+- Descargas: comprobar tamaño + SHA1, escribir a `.part`, verificar y renombrar; borrar `.part` al fallar o cancelar. URLs base configurables vía `InstallOptions` para tests.
+- Cancelación: `DownloadQueue::cancel()` y `VersionInstaller::cancel()` limpian `.part` y estado sin emitir `failed`/`finished`; el instalador emite `cancelled()`.
+- Ajustes de UI con `QSettings` nativo (organización `ModTaker-Launcher`, app `ModTakerLauncher`); el constructor de `MainWindow` acepta una ruta INI para aislar tests.
 - Comentarios solo para el “por qué” no evidente, en una línea.
 - Lógica no trivial (ramas, bucles, parsers, red, seguridad) lleva test. Los tests de red usan el servidor HTTP local de `tests/unit/http_test_server.hpp`; los de UI, Java falso y `QT_QPA_PLATFORM=offscreen`.
 - Cada archivo `.cpp`/`.hpp` de `src/` y `tests/` empieza con las dos líneas SPDX (`GPL-3.0-or-later`).
@@ -35,7 +37,7 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 
 - Prioridad Linux; Windows solo básico y macOS ignorado.
 - Vanilla moderno (1.13+, fixtures 1.20.1 y 1.21.11), perfil offline, Java del sistema.
-- No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy, versiones 26.x, persistencia de settings ni cancelación/reanudación de descargas.
+- No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy, versiones 26.x ni reanudación de descargas canceladas.
 
 ## Directorios que no se tocan
 

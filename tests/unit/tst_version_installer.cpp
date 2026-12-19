@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
@@ -83,6 +84,7 @@ private slots:
     void autoFetchesManifestOnInstall();
     void failsOnUnknownVersion();
     void failsOnCorruptDownloadAndCleansPart();
+    void cancelDuringInstallStopsAndCleansPartial();
     void reportsManifestErrors();
 };
 
@@ -241,6 +243,46 @@ void VersionInstallerTest::failsOnCorruptDownloadAndCleansPart()
     QVERIFY(!QFileInfo::exists(jarPath));
     QVERIFY(!QFileInfo::exists(jarPath + QStringLiteral(".part")));
     QVERIFY(!installer.isBusy());
+}
+
+void VersionInstallerTest::cancelDuringInstallStopsAndCleansPartial()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+    server.addFile(QStringLiteral("/client.jar"), fixture.clientJar, 200, 5000);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QSignalSpy cancelledSpy(&installer, &VersionInstaller::cancelled);
+
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(QStringLiteral("/client.jar")) == 1, 10000);
+    QVERIFY(installer.isBusy());
+
+    installer.cancel();
+    QVERIFY(!installer.isBusy());
+    QCOMPARE(cancelledSpy.count(), 1);
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
+
+    const QString jarPath = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"));
+    QVERIFY(!QFileInfo::exists(jarPath));
+    QVERIFY(!QFileInfo::exists(jarPath + QStringLiteral(".part")));
+    QDirIterator it(temp.path(), {QStringLiteral("*.part")}, QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(!it.hasNext());
+
+    server.addFile(QStringLiteral("/client.jar"), fixture.clientJar);
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(readAll(jarPath), fixture.clientJar);
 }
 
 void VersionInstallerTest::reportsManifestErrors()

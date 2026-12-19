@@ -129,6 +129,18 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
     return true;
 }
 
+void DownloadQueue::cancel()
+{
+    if (!m_running) {
+        return;
+    }
+    cleanupActive();
+    m_pending.clear();
+    m_nextIndex = 0;
+    m_activeCount = 0;
+    m_running = false;
+}
+
 void DownloadQueue::startNext()
 {
     if (m_failed) {

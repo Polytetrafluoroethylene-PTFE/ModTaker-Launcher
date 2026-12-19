@@ -60,6 +60,7 @@ private slots:
     void redownloadsCorruptFile();
     void sha1MismatchFailsAndCleansPartial();
     void http404Fails();
+    void cancelStopsDownloadCleansPartialAndAllowsReuse();
     void rejectsInvalidStart();
 };
 
@@ -179,6 +180,43 @@ void DownloadQueueTest::http404Fails()
     QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("missing.bin")));
     QVERIFY(!QFileInfo::exists(destination));
     QVERIFY(!QFileInfo::exists(destination + QStringLiteral(".part")));
+}
+
+void DownloadQueueTest::cancelStopsDownloadCleansPartialAndAllowsReuse()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray slowData = QByteArrayLiteral("slow-content");
+    const QByteArray fastData = QByteArrayLiteral("fast-content");
+    server.addFile(QStringLiteral("/slow.bin"), slowData, 200, 5000);
+    server.addFile(QStringLiteral("/fast.bin"), fastData);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const QString slowPath = root.filePath(QStringLiteral("slow.bin"));
+    const QString fastPath = root.filePath(QStringLiteral("fast.bin"));
+
+    DownloadQueue queue;
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/slow.bin"), slowData, slowPath)}));
+    QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(QStringLiteral("/slow.bin")) == 1, 5000);
+    QVERIFY(queue.isRunning());
+    QVERIFY(QFileInfo::exists(slowPath + QStringLiteral(".part")));
+
+    queue.cancel();
+    QVERIFY(!queue.isRunning());
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
+    QVERIFY(!QFileInfo::exists(slowPath));
+    QVERIFY(!QFileInfo::exists(slowPath + QStringLiteral(".part")));
+
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/fast.bin"), fastData, fastPath)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(readAll(fastPath), fastData);
 }
 
 void DownloadQueueTest::rejectsInvalidStart()

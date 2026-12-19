@@ -31,6 +31,7 @@ public:
     ~DownloadQueue() override;
 
     bool start(QList<DownloadItem> items, int maxConcurrent = 4);
+    void cancel();
     bool isRunning() const { return m_running; }
     QString errorString() const { return m_errorString; }
     qint64 completedBytes() const { return m_completedBytes; }

@@ -35,4 +35,4 @@ ModTaker-Launcher separa un núcleo independiente de la interfaz (`modtaker_core
 
 ## Capa UI
 
-`src/ui/main_window.{hpp,cpp}` contiene todo el formulario (carpeta de juego, versión instalada, instalador, nick, Java, botones, estado, barra de progreso y log). Recibe `InstallOptions` en el constructor para poder probarse contra el servidor HTTP local.
+`src/ui/main_window.{hpp,cpp}` contiene todo el formulario (carpeta de juego, versión instalada, instalador con botón Cancelar, nick, Java, botones, estado, barra de progreso y log). Persiste carpeta, nick, Java y selecciones con `QSettings`, y recibe `InstallOptions` y una ruta de ajustes opcional en el constructor para poder probarse contra el servidor HTTP local sin tocar la configuración real.

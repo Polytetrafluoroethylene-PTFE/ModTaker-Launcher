@@ -8,7 +8,7 @@ Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permit
 - **Versiones:** vanilla modernas con el esquema de argumentos 1.13+ (probado con fixtures de 1.20.1 y 1.21.11). Las versiones 26.x quedan excluidas de la lista de instalación.
 - **Cuenta:** perfil offline (sin autenticación Microsoft).
 - **Java:** se usa el Java instalado en el sistema; no se descarga ni se gestiona un runtime propio.
-- **Sin soporte todavía:** loaders/mods, assets legacy (`virtual`/`map_to_resources`), extracción de nativas legadas, cancelación/reanudación de descargas ni persistencia de ajustes.
+- **Sin soporte todavía:** loaders/mods, assets legacy (`virtual`/`map_to_resources`), extracción de nativas legadas ni reanudación de descargas canceladas.
 
 ## Requisitos
 
@@ -38,9 +38,11 @@ Los tests de UI usan `QT_QPA_PLATFORM=offscreen` (ya configurado en `CMakeLists.
 ## Uso
 
 1. Indica la **carpeta de juego** (la que contiene o contendrá `versions/`, `libraries/` y `assets/`, normalmente `~/.minecraft`).
-2. En **Instalar versión**, elige una release moderna del manifest de Mojang y pulsa **Instalar**. La barra de progreso muestra la descarga y, al terminar, la versión aparece en el desplegable **Versión**.
+2. En **Instalar versión**, elige una release moderna del manifest de Mojang y pulsa **Instalar**. La barra de progreso muestra la descarga y, al terminar, la versión aparece en el desplegable **Versión**. Durante la instalación aparece **Cancelar**, que detiene la descarga y borra los archivos parciales.
 3. Elige la **versión**, escribe el **nick offline** y revisa el campo **Java** (se autocompleta buscando un JDK compatible; puedes cambiarlo).
 4. Pulsa **Jugar** para lanzar el juego. El log de salida aparece en la parte inferior y **Detener** termina el proceso.
+
+La carpeta de juego, el nick, la ruta de Java y las versiones seleccionadas se guardan automáticamente con `QSettings` (ubicación nativa de Qt: `~/.config/ModTaker-Launcher/` en Linux).
 
 Antes de lanzar se comprueba que existan el JSON de versión, el jar cliente, las librerías, el índice de assets y un ejecutable de Java; si falta algo se muestra en el log sin iniciar el proceso.
 

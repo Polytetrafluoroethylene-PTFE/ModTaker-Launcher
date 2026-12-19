@@ -12,6 +12,7 @@
 #include "meta/rule.hpp"
 #include "meta/version_info.hpp"
 
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -24,14 +25,18 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTextCursor>
 #include <QVBoxLayout>
 #include <QWidget>
 
 namespace modtaker {
 
-MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions)
+MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions, const QString &settingsPath)
     : QMainWindow(parent)
+    , m_settings(settingsPath.isEmpty()
+                     ? new QSettings(this)
+                     : new QSettings(settingsPath, QSettings::IniFormat, this))
 {
     setWindowTitle(QStringLiteral("ModTaker Launcher"));
     resize(900, 620);
@@ -57,6 +62,9 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions)
     m_installVersionCombo->setObjectName(QStringLiteral("installVersionCombo"));
     m_installButton = new QPushButton(QStringLiteral("Instalar"), central);
     m_installButton->setObjectName(QStringLiteral("installButton"));
+    m_cancelInstallButton = new QPushButton(QStringLiteral("Cancelar"), central);
+    m_cancelInstallButton->setObjectName(QStringLiteral("cancelInstallButton"));
+    m_cancelInstallButton->setVisible(false);
     m_installProgress = new QProgressBar(central);
     m_installProgress->setObjectName(QStringLiteral("installProgressBar"));
     m_installProgress->setRange(0, 1000);
@@ -64,6 +72,7 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions)
     auto *installRow = new QHBoxLayout;
     installRow->addWidget(m_installVersionCombo, 1);
     installRow->addWidget(m_installButton);
+    installRow->addWidget(m_cancelInstallButton);
     installRow->addWidget(m_installProgress, 1);
     form->addRow(QStringLiteral("Instalar versión:"), installRow);
 
@@ -111,8 +120,18 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions)
     connect(m_playButton, &QPushButton::clicked, this, &MainWindow::startGame);
     connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::stopGame);
     connect(m_installButton, &QPushButton::clicked, this, &MainWindow::installSelectedVersion);
-    connect(m_gameDirectoryEdit, &QLineEdit::editingFinished, this, &MainWindow::refreshVersions);
-    connect(m_versionCombo, &QComboBox::currentIndexChanged, this, &MainWindow::updateJavaForVersion);
+    connect(m_cancelInstallButton, &QPushButton::clicked, this, &MainWindow::cancelInstallation);
+    connect(m_gameDirectoryEdit, &QLineEdit::editingFinished, this, [this]() {
+        refreshVersions();
+        persistSettings();
+    });
+    connect(m_nickEdit, &QLineEdit::editingFinished, this, &MainWindow::persistSettings);
+    connect(m_javaEdit, &QLineEdit::editingFinished, this, &MainWindow::persistSettings);
+    connect(m_versionCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        updateJavaForVersion();
+        persistSettings();
+    });
+    connect(m_installVersionCombo, &QComboBox::currentIndexChanged, this, &MainWindow::persistSettings);
 
     connect(m_process, &GameProcess::started, this, [this]() {
         m_statusLabel->setText(QStringLiteral("Juego en ejecución."));
@@ -180,9 +199,59 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions)
         m_statusLabel->setText(QStringLiteral("Error al instalar (ver log)."));
         updateControls();
     });
+    connect(m_installer, &VersionInstaller::cancelled, this, [this]() {
+        m_installing = false;
+        m_installProgress->setRange(0, 1000);
+        m_installProgress->setValue(0);
+        refreshVersions();
+        appendLog(QStringLiteral("Instalación cancelada.\n"));
+        m_statusLabel->setText(QStringLiteral("Instalación cancelada."));
+        updateControls();
+    });
 
+    loadSettings();
     updateControls();
     m_installer->fetchManifest();
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    persistSettings();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::loadSettings()
+{
+    m_gameDirectoryEdit->setText(m_settings->value(QStringLiteral("gameDirectory")).toString());
+    m_nickEdit->setText(m_settings->value(QStringLiteral("nick"), QStringLiteral("Player")).toString());
+    const QString savedJava = m_settings->value(QStringLiteral("javaExecutable")).toString();
+    m_javaEdit->setText(savedJava);
+    const QString savedVersion = m_settings->value(QStringLiteral("selectedVersion")).toString();
+
+    refreshVersions();
+    const int versionIndex = m_versionCombo->findText(savedVersion);
+    if (versionIndex >= 0 && versionIndex != m_versionCombo->currentIndex()) {
+        m_versionCombo->blockSignals(true);
+        m_versionCombo->setCurrentIndex(versionIndex);
+        m_versionCombo->blockSignals(false);
+        updateJavaForVersion();
+    }
+    if (!savedJava.isEmpty()) {
+        m_javaEdit->setText(savedJava);
+    }
+}
+
+void MainWindow::persistSettings()
+{
+    m_settings->setValue(QStringLiteral("gameDirectory"), m_gameDirectoryEdit->text().trimmed());
+    m_settings->setValue(QStringLiteral("nick"), m_nickEdit->text());
+    m_settings->setValue(QStringLiteral("javaExecutable"), m_javaEdit->text().trimmed());
+    m_settings->setValue(QStringLiteral("selectedVersion"), m_versionCombo->currentText());
+    const QString installVersion = m_installVersionCombo->currentText();
+    if (!installVersion.isEmpty()) {
+        m_settings->setValue(QStringLiteral("installVersion"), installVersion);
+    }
+    m_settings->sync();
 }
 
 void MainWindow::chooseGameDirectory()
@@ -194,6 +263,7 @@ void MainWindow::chooseGameDirectory()
     }
     m_gameDirectoryEdit->setText(directory);
     refreshVersions();
+    persistSettings();
 }
 
 void MainWindow::chooseJavaExecutable()
@@ -202,6 +272,7 @@ void MainWindow::chooseJavaExecutable()
         this, QStringLiteral("Seleccionar ejecutable de Java"), m_javaEdit->text());
     if (!file.isEmpty()) {
         m_javaEdit->setText(file);
+        persistSettings();
     }
 }
 
@@ -268,6 +339,10 @@ void MainWindow::updateJavaForVersion()
 
 void MainWindow::populateInstallVersions()
 {
+    const QString previous = m_installVersionCombo->currentText().isEmpty()
+        ? m_settings->value(QStringLiteral("installVersion")).toString()
+        : m_installVersionCombo->currentText();
+    m_installVersionCombo->blockSignals(true);
     m_installVersionCombo->clear();
     // The version parser supports the 1.13+ arguments format; later schemes such as 26.x are not supported yet.
     static const QRegularExpression modernRelease(QStringLiteral("^1\\.(1[3-9]|2[0-9])(\\.|$)"));
@@ -276,6 +351,11 @@ void MainWindow::populateInstallVersions()
             m_installVersionCombo->addItem(entry.id);
         }
     }
+    const int previousIndex = m_installVersionCombo->findText(previous);
+    if (previousIndex >= 0) {
+        m_installVersionCombo->setCurrentIndex(previousIndex);
+    }
+    m_installVersionCombo->blockSignals(false);
     if (m_installVersionCombo->count() == 0) {
         m_statusLabel->setText(QStringLiteral("No se encontraron versiones modernas compatibles en el manifest."));
     }
@@ -311,6 +391,15 @@ void MainWindow::installSelectedVersion()
         m_statusLabel->setText(QStringLiteral("No se pudo iniciar la instalación."));
         updateControls();
     }
+}
+
+void MainWindow::cancelInstallation()
+{
+    if (!m_installing) {
+        return;
+    }
+    m_statusLabel->setText(QStringLiteral("Cancelando instalación..."));
+    m_installer->cancel();
 }
 
 void MainWindow::startGame()
@@ -428,6 +517,8 @@ void MainWindow::updateControls()
     const bool canInstall = !busy && m_installVersionCombo->count() > 0;
     m_installVersionCombo->setEnabled(canInstall);
     m_installButton->setEnabled(canInstall);
+    m_cancelInstallButton->setVisible(m_installing);
+    m_cancelInstallButton->setEnabled(m_installing);
 }
 
 } // namespace modtaker

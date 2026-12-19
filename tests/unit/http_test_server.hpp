@@ -11,6 +11,7 @@
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUrl>
 
 class TestHttpServer
@@ -35,9 +36,9 @@ public:
         return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(normalized));
     }
 
-    void addFile(const QString &path, const QByteArray &data, int statusCode = 200)
+    void addFile(const QString &path, const QByteArray &data, int statusCode = 200, int delayMs = 0)
     {
-        m_files.insert(normalizedPath(path), Response{data, statusCode});
+        m_files.insert(normalizedPath(path), Response{data, statusCode, delayMs});
     }
 
     int requestCount(const QString &path) const { return m_requests.value(normalizedPath(path), 0); }
@@ -57,6 +58,7 @@ private:
     struct Response {
         QByteArray body;
         int status = 200;
+        int delayMs = 0;
     };
 
     static QString normalizedPath(const QString &path)
@@ -86,15 +88,22 @@ private:
         ++m_requests[path];
 
         const Response response = m_files.value(path, Response{QByteArrayLiteral("not found"), 404});
-        const QByteArray statusText = response.status == 200 ? QByteArrayLiteral("OK")
-            : response.status == 404                        ? QByteArrayLiteral("Not Found")
-                                                            : QByteArrayLiteral("Error");
-        const QByteArray header = "HTTP/1.1 " + QByteArray::number(response.status) + ' ' + statusText + "\r\n"
-            + "Content-Length: " + QByteArray::number(response.body.size()) + "\r\n"
-            + "Content-Type: application/octet-stream\r\n"
-            + "Connection: close\r\n\r\n";
-        socket->write(header + response.body);
-        socket->disconnectFromHost();
+        auto sendResponse = [socket, response]() {
+            const QByteArray statusText = response.status == 200 ? QByteArrayLiteral("OK")
+                : response.status == 404                        ? QByteArrayLiteral("Not Found")
+                                                                : QByteArrayLiteral("Error");
+            const QByteArray header = "HTTP/1.1 " + QByteArray::number(response.status) + ' ' + statusText + "\r\n"
+                + "Content-Length: " + QByteArray::number(response.body.size()) + "\r\n"
+                + "Content-Type: application/octet-stream\r\n"
+                + "Connection: close\r\n\r\n";
+            socket->write(header + response.body);
+            socket->disconnectFromHost();
+        };
+        if (response.delayMs > 0) {
+            QTimer::singleShot(response.delayMs, socket, sendResponse);
+        } else {
+            sendResponse();
+        }
     }
 
     QTcpServer m_server;

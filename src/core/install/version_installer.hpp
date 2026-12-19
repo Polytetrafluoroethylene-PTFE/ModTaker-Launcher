@@ -33,6 +33,7 @@ public:
 
     void fetchManifest();
     bool install(const QString &gameRoot, const QString &versionId);
+    void cancel();
     bool isBusy() const { return m_operation != Operation::None; }
     const VersionManifest &manifest() const { return m_manifest; }
     QString errorString() const { return m_errorString; }
@@ -43,6 +44,7 @@ signals:
     void progress(qint64 completedBytes, qint64 totalBytes);
     void statusChanged(const QString &status);
     void finished(const QString &versionId);
+    void cancelled();
     void failed(const QString &message);
 
 private:

@@ -99,6 +99,24 @@ bool VersionInstaller::install(const QString &gameRoot, const QString &versionId
     return true;
 }
 
+void VersionInstaller::cancel()
+{
+    if (m_operation == Operation::None) {
+        return;
+    }
+    if (m_manifestReply != nullptr) {
+        QObject::disconnect(m_manifestReply, nullptr, this, nullptr);
+        m_manifestReply->abort();
+        m_manifestReply->deleteLater();
+        m_manifestReply = nullptr;
+    }
+    m_queue->cancel();
+    m_operation = Operation::None;
+    m_stage = InstallStage::None;
+    m_errorString.clear();
+    emit cancelled();
+}
+
 void VersionInstaller::requestManifest()
 {
     m_manifestReply = m_network.get(makeRequest(m_options.manifestUrl));

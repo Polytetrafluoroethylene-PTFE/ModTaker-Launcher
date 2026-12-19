@@ -8,8 +8,9 @@
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("ModTaker Launcher"));
-    QApplication::setOrganizationName(QStringLiteral("ModTaker"));
+    QApplication::setApplicationName(QStringLiteral("ModTakerLauncher"));
+    QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setOrganizationName(QStringLiteral("ModTaker-Launcher"));
 
     modtaker::MainWindow window;
     window.show();

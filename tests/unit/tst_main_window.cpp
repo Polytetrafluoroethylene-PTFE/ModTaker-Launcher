@@ -120,6 +120,7 @@ private slots:
     void persistsSettings();
     void filtersInstallVersions();
     void extractsLegacyNativesBeforeLaunch();
+    void clearsJavaWhenNoCompatibleRuntime();
 };
 
 void MainWindowTest::launchesInstalledVersionWithFakeJava()
@@ -479,6 +480,39 @@ void MainWindowTest::extractsLegacyNativesBeforeLaunch()
     QFile extracted(root.filePath(QStringLiteral("natives/legacy/libdemo.so")));
     QVERIFY(extracted.open(QIODevice::ReadOnly));
     QCOMPARE(extracted.readAll(), nativeBytes);
+}
+
+void MainWindowTest::clearsJavaWhenNoCompatibleRuntime()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(prepareGameRoot(temp.path()));
+
+    const QString versionPath = QDir(temp.path()).filePath(QStringLiteral("versions/1.20.1/1.20.1.json"));
+    auto fixture = testutil::loadFixture(QStringLiteral("mojang/1.20.1.json"));
+    QVERIFY(fixture.isOk());
+    QJsonObject versionRoot = fixture.value();
+    versionRoot.insert(QStringLiteral("javaVersion"), QJsonObject{{QStringLiteral("majorVersion"), 999}});
+    QFile versionFile(versionPath);
+    QVERIFY(versionFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    versionFile.write(QJsonDocument(versionRoot).toJson(QJsonDocument::Compact));
+    versionFile.close();
+
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
+    auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("statusLabel"));
+    QVERIFY(gameDirEdit && javaEdit && statusLabel);
+
+    javaEdit->setText(QStringLiteral("/usr/bin/java"));
+    gameDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+
+    QVERIFY(javaEdit->text().isEmpty());
+    QVERIFY(statusLabel->text().contains(QStringLiteral("Java 999")));
 }
 
 QTEST_MAIN(MainWindowTest)

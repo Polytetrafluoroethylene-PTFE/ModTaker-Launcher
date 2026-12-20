@@ -40,6 +40,7 @@ private:
     QProcess m_process;
     QString m_output;
     QString m_errorString;
+    quint64 m_generation = 0;
 };
 
 } // namespace modtaker

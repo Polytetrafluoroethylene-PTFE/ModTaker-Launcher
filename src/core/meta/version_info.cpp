@@ -3,6 +3,8 @@
 
 #include "version_info.hpp"
 
+#include "common/path_validation.hpp"
+
 #include <QJsonArray>
 
 namespace modtaker {
@@ -88,6 +90,10 @@ Result<AssetIndexInfo> parseAssetIndex(const QJsonValue &value)
     auto id = requireString(object, QStringLiteral("id"), QStringLiteral("version.assetIndex"));
     if (!id) {
         return Result<AssetIndexInfo>::failure(id.error());
+    }
+    if (!isSafePathComponent(id.value())) {
+        return Result<AssetIndexInfo>::failure(
+            QStringLiteral("version.assetIndex.id is not a safe path component"));
     }
     auto artifact = parseArtifact(value, QStringLiteral("version.assetIndex"));
     if (!artifact) {

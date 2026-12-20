@@ -4,6 +4,7 @@
 #include "version_installer.hpp"
 
 #include "common/json.hpp"
+#include "common/path_validation.hpp"
 #include "meta/asset_index.hpp"
 #include "meta/rule.hpp"
 #include "net/download_queue.hpp"
@@ -25,6 +26,7 @@ QNetworkRequest makeRequest(const QUrl &url)
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setRawHeader("User-Agent", "ModTakerLauncher/0.1.0");
+    request.setTransferTimeout(30000);
     return request;
 }
 
@@ -75,6 +77,10 @@ bool VersionInstaller::install(const QString &gameRoot, const QString &versionId
     const QString id = versionId.trimmed();
     if (root.isEmpty() || id.isEmpty()) {
         m_errorString = QStringLiteral("Game folder and version id must not be empty");
+        return false;
+    }
+    if (!isSafePathComponent(id)) {
+        m_errorString = QStringLiteral("Invalid version id \"%1\"").arg(id);
         return false;
     }
 

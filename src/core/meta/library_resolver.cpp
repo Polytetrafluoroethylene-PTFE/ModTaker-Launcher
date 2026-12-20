@@ -3,6 +3,7 @@
 
 #include "library_resolver.hpp"
 
+#include "common/path_validation.hpp"
 #include "meta/maven_coordinate.hpp"
 
 #include <QDir>
@@ -16,11 +17,17 @@ Result<QString> validateRelativePath(const QString &path)
     if (path.isEmpty()) {
         return Result<QString>::failure(QStringLiteral("artifact path is empty"));
     }
-    if (QDir::isAbsolutePath(path) || path.startsWith(QLatin1Char('/')) || path.startsWith(QLatin1Char('\\'))) {
+    if (QDir::isAbsolutePath(path) || path.startsWith(QLatin1Char('/')) || path.startsWith(QLatin1Char('\\'))
+        || path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char(':'))) {
         return Result<QString>::failure(QStringLiteral("artifact path must be relative: \"%1\"").arg(path));
     }
     if (path.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
         return Result<QString>::failure(QStringLiteral("artifact path must not contain '..': \"%1\"").arg(path));
+    }
+    for (const QString &part : path.split(QLatin1Char('/'))) {
+        if (!isSafePathComponent(part)) {
+            return Result<QString>::failure(QStringLiteral("artifact path has an invalid component: \"%1\"").arg(path));
+        }
     }
     return Result<QString>::success(path);
 }

@@ -85,6 +85,9 @@ private slots:
     void failsOnUnknownVersion();
     void failsOnCorruptDownloadAndCleansPart();
     void cancelDuringInstallStopsAndCleansPartial();
+    void cancelDuringManifestFetchStopsAndCleansState();
+    void rejectsUnsafeVersionId();
+    void rejectsUnsafeManifestId();
     void reportsManifestErrors();
 };
 
@@ -283,6 +286,84 @@ void VersionInstallerTest::cancelDuringInstallStopsAndCleansPartial()
     QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
     QCOMPARE(finishedSpy.count(), 1);
     QCOMPARE(readAll(jarPath), fixture.clientJar);
+}
+
+void VersionInstallerTest::cancelDuringManifestFetchStopsAndCleansState()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+    const QByteArray manifest = QByteArrayLiteral(
+        "{\"latest\":{\"release\":\"1.20.1\",\"snapshot\":\"1.20.1\"},\"versions\":[{\"id\":\"1.20.1\","
+        "\"type\":\"release\",\"url\":\"")
+        + server.url(QStringLiteral("/version.json")).toString().toUtf8()
+        + QByteArrayLiteral("\",\"sha1\":\"0000000000000000000000000000000000000000\"}]}");
+    server.addFile(QStringLiteral("/slow-manifest.json"), manifest, 200, 1500);
+
+    InstallOptions options = optionsFor(fixture);
+    options.manifestUrl = server.url(QStringLiteral("/slow-manifest.json"));
+    VersionInstaller installer(options);
+    QSignalSpy cancelledSpy(&installer, &VersionInstaller::cancelled);
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    QSignalSpy manifestFailedSpy(&installer, &VersionInstaller::manifestFailed);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+
+    installer.fetchManifest();
+    QVERIFY(installer.isBusy());
+    QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(QStringLiteral("/slow-manifest.json")) == 1, 5000);
+
+    installer.cancel();
+    QVERIFY(!installer.isBusy());
+    QCOMPARE(cancelledSpy.count(), 1);
+
+    // The delayed reply must not fire any signal after cancel.
+    QTest::qWait(2000);
+    QCOMPARE(cancelledSpy.count(), 1);
+    QCOMPARE(manifestSpy.count(), 0);
+    QCOMPARE(manifestFailedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 0);
+}
+
+void VersionInstallerTest::rejectsUnsafeVersionId()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QVERIFY(!installer.install(temp.path(), QStringLiteral("../evil")));
+    QVERIFY(installer.errorString().contains(QStringLiteral("Invalid version id")));
+    QVERIFY(!installer.install(temp.path(), QStringLiteral("1.20.1/../../evil")));
+    QVERIFY(installer.errorString().contains(QStringLiteral("Invalid version id")));
+    QVERIFY(!installer.isBusy());
+}
+
+void VersionInstallerTest::rejectsUnsafeManifestId()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+    const QByteArray manifest = QByteArrayLiteral(
+        "{\"latest\":{\"release\":\"1.20.1\",\"snapshot\":\"1.20.1\"},\"versions\":[{\"id\":\"../../evil\","
+        "\"type\":\"release\",\"url\":\"")
+        + server.url(QStringLiteral("/version.json")).toString().toUtf8()
+        + QByteArrayLiteral("\",\"sha1\":\"0000000000000000000000000000000000000000\"}]}");
+    server.addFile(QStringLiteral("/unsafe-manifest.json"), manifest);
+
+    InstallOptions options = optionsFor(fixture);
+    options.manifestUrl = server.url(QStringLiteral("/unsafe-manifest.json"));
+    VersionInstaller installer(options);
+    QSignalSpy manifestSpy(&installer, &VersionInstaller::manifestReady);
+    QSignalSpy manifestFailedSpy(&installer, &VersionInstaller::manifestFailed);
+    installer.fetchManifest();
+    QTRY_VERIFY_WITH_TIMEOUT(manifestSpy.count() == 1 || manifestFailedSpy.count() == 1, 5000);
+    QCOMPARE(manifestSpy.count(), 0);
+    QCOMPARE(manifestFailedSpy.count(), 1);
+    QVERIFY(manifestFailedSpy.at(0).at(0).toString().contains(QStringLiteral("safe path component")));
+    QVERIFY(!installer.isBusy());
 }
 
 void VersionInstallerTest::reportsManifestErrors()

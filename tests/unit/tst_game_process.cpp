@@ -60,6 +60,7 @@ private slots:
     void reportsNonZeroExit();
     void reportsFailedStart();
     void stopTerminatesRunningProcess();
+    void stopDoesNotKillNextProcess();
 };
 
 void GameProcessTest::rejectsEmptyCommand()
@@ -188,6 +189,42 @@ while true; do sleep 0.2; done
     QTRY_VERIFY_WITH_TIMEOUT(outcome.finished || outcome.failed, 6000);
     QVERIFY(outcome.finished);
     QVERIFY(!process.isRunning());
+}
+
+void GameProcessTest::stopDoesNotKillNextProcess()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    const QString scriptPath = QDir(temp.path()).filePath(QStringLiteral("sleep-30.sh"));
+    QFile script(scriptPath);
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    script.write("#!/bin/sh\nexec sleep 30\n");
+    script.close();
+    QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+    LaunchCommand command;
+    command.program = scriptPath;
+    command.workingDirectory = temp.path();
+
+    GameProcess process;
+    ProcessOutcome outcome;
+    observe(process, outcome);
+
+    QVERIFY2(process.start(command), qPrintable(process.errorString()));
+    QTRY_VERIFY_WITH_TIMEOUT(outcome.started, 5000);
+    process.stop();
+    QTRY_VERIFY_WITH_TIMEOUT(outcome.finished, 5000);
+
+    QVERIFY2(process.start(command), qPrintable(process.errorString()));
+    QTRY_VERIFY_WITH_TIMEOUT(process.isRunning(), 5000);
+
+    // The pending kill from the previous stop() fires after 2 s.
+    QTest::qWait(2500);
+    QVERIFY2(process.isRunning(), "the stop timer killed the newly started process");
+
+    process.stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!process.isRunning(), 6000);
 }
 
 QTEST_GUILESS_MAIN(GameProcessTest)

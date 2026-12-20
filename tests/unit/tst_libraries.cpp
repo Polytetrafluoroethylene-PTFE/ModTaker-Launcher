@@ -297,6 +297,29 @@ void LibrariesTest::artifactPathTraversalIsRejected()
     const auto absoluteResult = resolveLibraries({absolute}, makeEnvironment(QStringLiteral("linux")));
     QVERIFY(!absoluteResult.isOk());
     QVERIFY(absoluteResult.error().contains(QStringLiteral("relative")));
+
+    LibraryInfo backslash;
+    backslash.name = QStringLiteral("org.example:demo:1.0");
+    backslash.artifact = makeArtifact(QStringLiteral("..\\..\\evil.jar"), QStringLiteral("evil"));
+
+    const auto backslashResult = resolveLibraries({backslash}, makeEnvironment(QStringLiteral("windows")));
+    QVERIFY(!backslashResult.isOk());
+    QVERIFY(backslashResult.error().contains(QStringLiteral("relative")));
+
+    LibraryInfo driveLetter;
+    driveLetter.name = QStringLiteral("org.example:demo:1.0");
+    driveLetter.artifact = makeArtifact(QStringLiteral("C:/evil.jar"), QStringLiteral("evil"));
+
+    const auto driveLetterResult = resolveLibraries({driveLetter}, makeEnvironment(QStringLiteral("windows")));
+    QVERIFY(!driveLetterResult.isOk());
+
+    LibraryInfo dotComponent;
+    dotComponent.name = QStringLiteral("org.example:demo:1.0");
+    dotComponent.artifact = makeArtifact(QStringLiteral("org/./evil.jar"), QStringLiteral("evil"));
+
+    const auto dotComponentResult = resolveLibraries({dotComponent}, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY(!dotComponentResult.isOk());
+    QVERIFY(dotComponentResult.error().contains(QStringLiteral("invalid component")));
 }
 
 void LibrariesTest::mavenFallbackWhenArtifactPathIsMissing()

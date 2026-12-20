@@ -109,6 +109,7 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions, co
     m_log = new QPlainTextEdit(central);
     m_log->setObjectName(QStringLiteral("logView"));
     m_log->setReadOnly(true);
+    m_log->setMaximumBlockCount(5000);
     mainLayout->addWidget(m_log, 1);
 
     setCentralWidget(central);
@@ -330,6 +331,7 @@ void MainWindow::updateJavaForVersion()
     const int major = version.value().javaVersion.majorVersion;
     auto runtime = findJava(major);
     if (!runtime) {
+        m_javaEdit->clear();
         m_statusLabel->setText(runtime.error());
         return;
     }

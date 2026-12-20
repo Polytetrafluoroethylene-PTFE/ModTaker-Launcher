@@ -7,6 +7,12 @@
 
 namespace modtaker {
 
+namespace {
+
+constexpr qsizetype kMaxOutputCharacters = 256 * 1024;
+
+} // namespace
+
 GameProcess::GameProcess(QObject *parent)
     : QObject(parent)
 {
@@ -45,6 +51,7 @@ bool GameProcess::start(const LaunchCommand &command)
 
     m_output.clear();
     m_errorString.clear();
+    ++m_generation;
 
     m_process.setProgram(command.program);
     m_process.setArguments(command.arguments);
@@ -59,9 +66,10 @@ void GameProcess::stop()
         return;
     }
 
+    const quint64 generation = m_generation;
     m_process.terminate();
-    QTimer::singleShot(2000, this, [this]() {
-        if (m_process.state() != QProcess::NotRunning) {
+    QTimer::singleShot(2000, this, [this, generation]() {
+        if (m_generation == generation && m_process.state() != QProcess::NotRunning) {
             m_process.kill();
         }
     });
@@ -81,6 +89,9 @@ void GameProcess::handleReadyRead()
 
     const QString text = QString::fromUtf8(chunk);
     m_output += text;
+    if (m_output.size() > kMaxOutputCharacters) {
+        m_output.remove(0, m_output.size() - kMaxOutputCharacters);
+    }
     emit outputReceived(text);
 }
 

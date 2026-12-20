@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkRequest>
+#include <QSet>
 #include <QTimer>
 
 namespace modtaker {
@@ -43,6 +44,7 @@ bool fileIsValid(const QString &path, const QString &sha1, qint64 size)
         return false;
     }
 
+    // shortcut: hashing runs on the UI thread, move it to a worker if installs start to feel slow.
     QString actualSha1;
     if (!computeSha1(path, &actualSha1)) {
         return false;
@@ -82,6 +84,7 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
     m_failed = false;
     m_errorString.clear();
     m_maxConcurrent = qMax(1, maxConcurrent);
+    QSet<QString> seenDestinations;
 
     for (const DownloadItem &item : items) {
         if (!item.url.isValid() || item.url.isEmpty()) {
@@ -92,6 +95,12 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
             m_errorString = QStringLiteral("Download destination path is empty");
             return false;
         }
+        const QString cleanedDestination = QDir::cleanPath(item.destinationPath);
+        if (seenDestinations.contains(cleanedDestination)) {
+            m_errorString = QStringLiteral("Duplicate download destination: %1").arg(item.destinationPath);
+            return false;
+        }
+        seenDestinations.insert(cleanedDestination);
         if (item.sha1.isEmpty()) {
             m_errorString = QStringLiteral("Expected SHA1 is missing for %1").arg(item.url.toString());
             return false;
@@ -179,6 +188,7 @@ void DownloadQueue::launch(const DownloadItem &item)
     QNetworkRequest request(item.url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setRawHeader("User-Agent", "ModTakerLauncher/0.1.0");
+    request.setTransferTimeout(30000);
     QNetworkReply *reply = m_network.get(request);
 
     ActiveDownload active;

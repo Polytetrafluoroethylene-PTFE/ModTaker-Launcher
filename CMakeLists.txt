@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(ModTakerLauncher VERSION 0.1.0 LANGUAGES CXX)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Widgets Concurrent Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Widgets Test)
 find_package(ZLIB REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 

@@ -258,6 +258,7 @@ Result<bool> extractNativeLibraries(const ResolvedLibraries &libraries, const La
     }
 
     const QDir librariesDirectory(paths.librariesDirectory);
+    // shortcut: natives are re-extracted on every launch; skip when the files already match if launch delay matters.
     for (const ResolvedArtifact &native : libraries.nativeJars) {
         auto result = extractJar(librariesDirectory.filePath(native.relativePath), paths.nativesDirectory);
         if (!result) {

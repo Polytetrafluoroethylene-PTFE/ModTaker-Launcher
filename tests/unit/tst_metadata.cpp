@@ -32,6 +32,7 @@ class MetadataTest : public QObject
 private slots:
     void parsesManifest();
     void rejectsInvalidManifest();
+    void rejectsUnsafeAssetIndexId();
     void parses1201Version();
     void parses1182Version();
     void parses12111Version();
@@ -80,6 +81,32 @@ void MetadataTest::rejectsInvalidManifest()
     const auto result = VersionManifest::fromJson(broken);
     QVERIFY(!result.isOk());
     QVERIFY(result.error().contains(QStringLiteral("versions[0].url")));
+
+    QJsonObject unsafeId = root;
+    QJsonArray unsafeVersions = unsafeId.value(QStringLiteral("versions")).toArray();
+    QJsonObject unsafeEntry = unsafeVersions.at(0).toObject();
+    unsafeEntry.insert(QStringLiteral("id"), QStringLiteral("../evil"));
+    unsafeVersions.replace(0, unsafeEntry);
+    unsafeId.insert(QStringLiteral("versions"), unsafeVersions);
+
+    const auto unsafeResult = VersionManifest::fromJson(unsafeId);
+    QVERIFY(!unsafeResult.isOk());
+    QVERIFY(unsafeResult.error().contains(QStringLiteral("safe path component")));
+}
+
+void MetadataTest::rejectsUnsafeAssetIndexId()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
+    QVERIFY(!root.isEmpty());
+
+    QJsonObject broken = root;
+    QJsonObject assetIndex = broken.value(QStringLiteral("assetIndex")).toObject();
+    assetIndex.insert(QStringLiteral("id"), QStringLiteral("../../evil"));
+    broken.insert(QStringLiteral("assetIndex"), assetIndex);
+
+    const auto result = VersionInfo::fromJson(broken);
+    QVERIFY(!result.isOk());
+    QVERIFY(result.error().contains(QStringLiteral("safe path component")));
 }
 
 void MetadataTest::parses1201Version()

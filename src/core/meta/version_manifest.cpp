@@ -3,6 +3,8 @@
 
 #include "version_manifest.hpp"
 
+#include "common/path_validation.hpp"
+
 #include <QJsonArray>
 
 namespace modtaker {
@@ -58,6 +60,10 @@ Result<VersionManifest> VersionManifest::fromJson(const QJsonObject &root)
         auto id = requireString(object, QStringLiteral("id"), context);
         if (!id) {
             return Result<VersionManifest>::failure(id.error());
+        }
+        if (!isSafePathComponent(id.value())) {
+            return Result<VersionManifest>::failure(
+                QStringLiteral("%1.id is not a safe path component").arg(context));
         }
         auto type = requireString(object, QStringLiteral("type"), context);
         if (!type) {

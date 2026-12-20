@@ -62,6 +62,7 @@ private slots:
     void http404Fails();
     void cancelStopsDownloadCleansPartialAndAllowsReuse();
     void rejectsInvalidStart();
+    void rejectsDuplicateDestinations();
 };
 
 void DownloadQueueTest::downloadsAndSkipsValidFiles()
@@ -234,6 +235,30 @@ void DownloadQueueTest::rejectsInvalidStart()
     QVERIFY(queue.start({item}));
     QVERIFY(!queue.start({item}));
     QVERIFY(!queue.errorString().isEmpty());
+}
+
+void DownloadQueueTest::rejectsDuplicateDestinations()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray data = QByteArrayLiteral("same-content");
+    server.addFile(QStringLiteral("/a.bin"), data);
+    server.addFile(QStringLiteral("/b.bin"), data);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString destination = QDir(temp.path()).filePath(QStringLiteral("same.bin"));
+
+    DownloadQueue queue;
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+    QVERIFY(!queue.start({makeItem(server, QStringLiteral("/a.bin"), data, destination),
+                          makeItem(server, QStringLiteral("/b.bin"), data, destination)}));
+    QVERIFY(queue.errorString().contains(QStringLiteral("Duplicate")));
+    QVERIFY(!queue.isRunning());
+    QCOMPARE(server.totalRequests(), 0);
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(DownloadQueueTest)

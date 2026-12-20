@@ -32,6 +32,7 @@ public:
     explicit DownloadQueue(QObject *parent = nullptr);
     ~DownloadQueue() override;
 
+    void setStoreRoot(const QString &storeRoot);
     bool start(QList<DownloadItem> items, int maxConcurrent = 4);
     void cancel();
     bool isRunning() const { return m_running; }
@@ -72,6 +73,7 @@ private:
     bool m_running = false;
     bool m_failed = false;
     QString m_errorString;
+    QString m_storeRoot;
 };
 
 } // namespace modtaker

@@ -1,6 +1,6 @@
 # ModTaker-Launcher
 
-Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permite instalar versiones vanilla desde los servidores de Mojang, detectar las versiones presentes en una carpeta `.minecraft` y lanzarlas con un perfil offline y el Java del sistema.
+Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permite instalar versiones vanilla desde los servidores de Mojang, gestionar instancias con datos de juego separados y lanzarlas con un perfil offline y el Java del sistema.
 
 ## Estado y alcance
 
@@ -8,8 +8,10 @@ Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permit
 - **Versiones:** vanilla 1.7.10–1.12.2 con `minecraftArguments` y 1.13+ / 26.x con `arguments` (probado con fixtures de 1.7.10, 1.12.2, 1.18.2, 1.20.1, 1.21.11 y 26.4.1; instalación y lanzamiento real verificados con 1.18.2 y Zulu 17, y con 1.20.1 y 26.4.1 en Linux y OpenJDK 25).
 - **Cuenta:** perfil offline (sin autenticación Microsoft).
 - **Java:** se usa el Java instalado en el sistema; no se descarga ni se gestiona un runtime propio.
-- **Nativas legadas:** en versiones 1.7.10–1.18 los JAR de nativas se extraen a `natives/<versión>` antes de lanzar.
-- **Sin soporte todavía:** versiones anteriores a 1.7.10, loaders/mods, assets legacy (`virtual`/`map_to_resources`), reanudación de descargas canceladas ni la configuración log4j (`logging.client`) que traen algunos JSON de versión; el juego arranca con la configuración por defecto.
+- **Instancias:** los datos compartidos (`versions/`, `libraries/`, `assets/`, `store/`) viven en la raíz de datos; cada instancia tiene `instances/<id>/instance.json`, su propio `.minecraft/` (`--gameDir`, saves, configs y futuros mods) y su carpeta `natives/`.
+- **Deduplicación:** las descargas y las nativas extraídas se guardan una sola vez en `store/<aa>/<sha1>` y se enlazan con symlinks relativos en sus rutas correspondientes. Los mods futuros reutilizarán el mismo store.
+- **Nativas legadas:** en versiones 1.7.10–1.18 los JAR de nativas se extraen al `natives/` de la instancia enlazados al store antes de lanzar.
+- **Sin soporte todavía:** versiones anteriores a 1.7.10, loaders/mods (interfaz y gestión), assets legacy (`virtual`/`map_to_resources`), reanudación de descargas canceladas, configuración log4j (`logging.client`) que traen algunos JSON de versión, recolector de basura del store ni renombrar/duplicar/importar/exportar instancias. El juego arranca con la configuración log4j por defecto y los objetos del store huérfanos al borrar instancias no se eliminan todavía.
 
 ## Requisitos
 
@@ -38,21 +40,24 @@ Los tests de UI usan `QT_QPA_PLATFORM=offscreen` (ya configurado en `CMakeLists.
 
 ## Uso
 
-1. Indica la **carpeta de juego** (la que contiene o contendrá `versions/`, `libraries/` y `assets/`, normalmente `~/.minecraft`).
+1. Indica la **carpeta de datos** (raíz compartida que contiene o contendrá `versions/`, `libraries/`, `assets/`, `store/` e `instances/`, por ejemplo `~/.minecraft`).
 2. En **Instalar versión**, elige una release compatible (1.7.10+) del manifest de Mojang y pulsa **Instalar**. La barra de progreso muestra la descarga y, al terminar, la versión aparece en el desplegable **Versión**. Durante la instalación aparece **Cancelar**, que detiene la descarga y borra los archivos parciales.
-3. Elige la **versión**, escribe el **nick offline** y revisa el campo **Java** (se autocompleta buscando un JDK compatible; puedes cambiarlo).
-4. Pulsa **Jugar** para lanzar el juego. El log de salida aparece en la parte inferior y **Detener** termina el proceso.
+3. En **Instancia**, pulsa **Nueva...** y elige un nombre y una versión instalada. La instancia seleccionada usa su propio `.minecraft/` y su carpeta `natives/`; cambiar el desplegable **Versión** actualiza la versión de la instancia activa. **Eliminar** pide confirmación y solo borra la carpeta de esa instancia, sin tocar los datos compartidos ni el store.
+4. Escribe el **nick offline** y revisa el campo **Java** (se autocompleta según la versión de la instancia activa; puedes cambiarlo).
+5. Pulsa **Jugar** para lanzar el juego. El log de salida aparece en la parte inferior y **Detener** termina el proceso.
 
-La carpeta de juego, el nick, la ruta de Java y las versiones seleccionadas se guardan automáticamente con `QSettings` (ubicación nativa de Qt: `~/.config/ModTaker-Launcher/` en Linux).
+La carpeta de datos, la instancia seleccionada, el nick, la ruta de Java y la versión a instalar se guardan automáticamente con `QSettings` (ubicación nativa de Qt: `~/.config/ModTaker-Launcher/` en Linux). Se lee `gameDirectory` como compatibilidad si aún no existe `dataDirectory`. No hay migración automática de datos antiguos en la raíz: si ya tienes archivos válidos en `versions/`, `libraries/` o `assets/`, se siguen usando y las descargas nuevas pasan por el store.
 
-Antes de lanzar se comprueba que existan el JSON de versión, el jar cliente, las librerías, el índice de assets y un ejecutable de Java; si falta algo se muestra en el log sin iniciar el proceso. Después se extraen las nativas legadas (si las hay) y se lanza el juego.
+Antes de lanzar se comprueba que exista la instancia, el JSON de versión, el jar cliente, las librerías, el índice de assets y un ejecutable de Java; si falta algo se muestra en el log sin iniciar el proceso. Después se extraen las nativas legadas (si las hay) al `natives/` de la instancia, enlazadas al store, y se lanza el juego con `--gameDir` apuntando al `.minecraft/` de la instancia.
 
 ## Estructura del proyecto
 
 - `src/core/` — núcleo sin dependencias de Widgets (`modtaker_core`, enlaza Qt Core y Network):
   - `meta/`: manifiesto, versión, índice de assets, reglas y resolución de librerías.
-  - `net/`: cola de descargas con verificación de tamaño y SHA1.
-  - `install/`: instalador de versiones vanilla.
+  - `net/`: cola de descargas con verificación de tamaño y SHA1 y modo store con symlinks.
+  - `store/`: store de contenido por SHA1 con enlaces simbólicos reutilizables por nativas y futuros mods.
+  - `instances/`: creación, listado, cambio de versión, borrado seguro y rutas de lanzamiento de instancias.
+  - `install/`: instalador de versiones vanilla en la raíz compartida.
   - `launch/`: construcción del comando, detección de versiones instaladas y ejecución del proceso.
   - `java/`: localización del Java del sistema.
   - `accounts/`: perfil offline.

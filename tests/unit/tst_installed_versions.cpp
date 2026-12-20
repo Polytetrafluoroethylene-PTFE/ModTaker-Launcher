@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 
 #include "fixture_utils.hpp"
+#include "instances/instances.hpp"
 #include "launch/installed_version.hpp"
 #include "meta/library_resolver.hpp"
 #include "meta/rule.hpp"
@@ -41,7 +42,6 @@ class InstalledVersionsTest : public QObject
 
 private slots:
     void discoversVersionsFromGameRoot();
-    void buildsLocalLaunchPaths();
     void detectsMissingLaunchFiles();
 };
 
@@ -68,19 +68,6 @@ void InstalledVersionsTest::discoversVersionsFromGameRoot()
     QVERIFY(discoverInstalledVersions(root.filePath(QStringLiteral("missing"))).isEmpty());
 }
 
-void InstalledVersionsTest::buildsLocalLaunchPaths()
-{
-    const QString root = QStringLiteral("/games/minecraft");
-    const LaunchPaths paths = makeLocalLaunchPaths(root, QStringLiteral("1.20.1"), QStringLiteral("/jdk/bin/java"));
-
-    QCOMPARE(paths.javaExecutable, QStringLiteral("/jdk/bin/java"));
-    QCOMPARE(paths.gameDirectory, root);
-    QCOMPARE(paths.assetsDirectory, QStringLiteral("/games/minecraft/assets"));
-    QCOMPARE(paths.librariesDirectory, QStringLiteral("/games/minecraft/libraries"));
-    QCOMPARE(paths.nativesDirectory, QStringLiteral("/games/minecraft/natives/1.20.1"));
-    QCOMPARE(paths.versionJar, QStringLiteral("/games/minecraft/versions/1.20.1/1.20.1.jar"));
-}
-
 void InstalledVersionsTest::detectsMissingLaunchFiles()
 {
     QTemporaryDir temp;
@@ -102,11 +89,14 @@ void InstalledVersionsTest::detectsMissingLaunchFiles()
     auto libraries = resolveLibraries(version.value().libraries, environment);
     QVERIFY2(libraries.isOk(), qPrintable(libraries.error()));
 
+    auto instance = createInstance(temp.path(), QStringLiteral("demo"), QStringLiteral("1.20.1"));
+    QVERIFY2(instance.isOk(), qPrintable(instance.error()));
+
     const QString fakeJava = root.filePath(QStringLiteral("fake-java"));
     touchFile(fakeJava);
     QVERIFY(QFile::setPermissions(fakeJava, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
 
-    const LaunchPaths paths = makeLocalLaunchPaths(temp.path(), QStringLiteral("1.20.1"), fakeJava);
+    const LaunchPaths paths = makeInstanceLaunchPaths(temp.path(), instance.value(), fakeJava);
     QStringList missing = missingLaunchFiles(version.value(), libraries.value(), paths);
     QVERIFY(!missing.isEmpty());
     QVERIFY(!missing.contains(fakeJava));
@@ -126,7 +116,7 @@ void InstalledVersionsTest::detectsMissingLaunchFiles()
     missing = missingLaunchFiles(version.value(), libraries.value(), paths);
     QVERIFY2(missing.isEmpty(), qPrintable(missing.join(QLatin1Char('\n'))));
 
-    const LaunchPaths missingJava = makeLocalLaunchPaths(temp.path(), QStringLiteral("1.20.1"), root.filePath(QStringLiteral("no-java")));
+    const LaunchPaths missingJava = makeInstanceLaunchPaths(temp.path(), instance.value(), root.filePath(QStringLiteral("no-java")));
     QCOMPARE(missingLaunchFiles(version.value(), libraries.value(), missingJava).size(), 1);
 }
 

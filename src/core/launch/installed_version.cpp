@@ -8,10 +8,10 @@
 
 namespace modtaker {
 
-QList<InstalledVersion> discoverInstalledVersions(const QString &gameRoot)
+QList<InstalledVersion> discoverInstalledVersions(const QString &dataRoot)
 {
     QList<InstalledVersion> versions;
-    const QDir versionsDir(QDir(gameRoot).filePath(QStringLiteral("versions")));
+    const QDir versionsDir(QDir(dataRoot).filePath(QStringLiteral("versions")));
     const QStringList ids = versionsDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QString &id : ids) {
         const QString jsonPath = versionsDir.filePath(id + QLatin1Char('/') + id + QStringLiteral(".json"));
@@ -20,19 +20,6 @@ QList<InstalledVersion> discoverInstalledVersions(const QString &gameRoot)
         }
     }
     return versions;
-}
-
-LaunchPaths makeLocalLaunchPaths(const QString &gameRoot, const QString &versionId, const QString &javaExecutable)
-{
-    const QDir root(gameRoot);
-    LaunchPaths paths;
-    paths.javaExecutable = javaExecutable;
-    paths.gameDirectory = root.absolutePath();
-    paths.assetsDirectory = root.filePath(QStringLiteral("assets"));
-    paths.librariesDirectory = root.filePath(QStringLiteral("libraries"));
-    paths.nativesDirectory = root.filePath(QStringLiteral("natives/") + versionId);
-    paths.versionJar = root.filePath(QStringLiteral("versions/") + versionId + QLatin1Char('/') + versionId + QStringLiteral(".jar"));
-    return paths;
 }
 
 QStringList missingLaunchFiles(const VersionInfo &version, const ResolvedLibraries &libraries, const LaunchPaths &paths)

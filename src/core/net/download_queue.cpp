@@ -3,6 +3,8 @@
 
 #include "download_queue.hpp"
 
+#include "store/content_store.hpp"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -93,6 +95,11 @@ DownloadQueue::~DownloadQueue()
     cleanupActive();
 }
 
+void DownloadQueue::setStoreRoot(const QString &storeRoot)
+{
+    m_storeRoot = storeRoot.trimmed();
+}
+
 bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
 {
     if (m_running) {
@@ -135,23 +142,42 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
     m_running = true;
     m_network.clearAccessCache();
 
-    runInPool(m_pool, [this, generation, items]() {
+    const QString storeRoot = m_storeRoot;
+    runInPool(m_pool, [this, generation, items, storeRoot]() {
         QList<bool> valid;
+        QList<bool> reusable;
         valid.reserve(items.size());
+        reusable.reserve(items.size());
+        const ContentStore store(storeRoot);
         for (const DownloadItem &item : items) {
-            valid.append(fileIsValid(item.destinationPath, item.sha1, item.size));
+            const bool destinationValid = fileIsValid(item.destinationPath, item.sha1, item.size);
+            valid.append(destinationValid);
+            reusable.append(!destinationValid && !storeRoot.isEmpty() && ContentStore::isValidSha1(item.sha1)
+                            && store.hasValidObject(item.sha1));
         }
 
-        QMetaObject::invokeMethod(this, [this, generation, items, valid]() {
+        QMetaObject::invokeMethod(this, [this, generation, items, valid, reusable, storeRoot]() {
             if (!m_running || m_failed || m_generation != generation) {
                 return;
             }
+            ContentStore store(storeRoot);
             for (qsizetype i = 0; i < items.size(); ++i) {
                 const DownloadItem &item = items.at(i);
                 if (item.size >= 0) {
                     m_totalBytes += item.size;
                 }
                 if (valid.at(i)) {
+                    const qint64 existingSize = QFileInfo(item.destinationPath).size();
+                    m_completedBytes += existingSize;
+                    if (item.size < 0) {
+                        m_totalBytes += existingSize;
+                    }
+                } else if (reusable.at(i)) {
+                    auto linked = store.linkObject(item.sha1, item.destinationPath, true);
+                    if (!linked) {
+                        fail(linked.error());
+                        return;
+                    }
                     const qint64 existingSize = QFileInfo(item.destinationPath).size();
                     m_completedBytes += existingSize;
                     if (item.size < 0) {
@@ -316,12 +342,13 @@ void DownloadQueue::handleReplyFinished(QNetworkReply *reply)
     }
 
     const quint64 generation = m_generation;
+    const QString storeRoot = m_storeRoot;
     m_verifyingParts.append(partPath);
-    runInPool(m_pool, [this, generation, active, partPath]() {
+    runInPool(m_pool, [this, generation, active, partPath, storeRoot]() {
         QString actualSha1;
         const bool hashed = computeSha1(partPath, &actualSha1);
 
-        QMetaObject::invokeMethod(this, [this, generation, active, partPath, hashed, actualSha1]() {
+        QMetaObject::invokeMethod(this, [this, generation, active, partPath, storeRoot, hashed, actualSha1]() {
             if (!m_running || m_failed || m_generation != generation) {
                 return;
             }
@@ -333,15 +360,30 @@ void DownloadQueue::handleReplyFinished(QNetworkReply *reply)
                 return;
             }
 
-            if (QFileInfo::exists(active.item.destinationPath) && !QFile::remove(active.item.destinationPath)) {
-                QFile::remove(partPath);
-                fail(QStringLiteral("Cannot replace %1").arg(active.item.destinationPath));
-                return;
-            }
-            if (!QFile::rename(partPath, active.item.destinationPath)) {
-                QFile::remove(partPath);
-                fail(QStringLiteral("Cannot move %1 to %2").arg(partPath, active.item.destinationPath));
-                return;
+            if (storeRoot.isEmpty()) {
+                if (QFileInfo::exists(active.item.destinationPath) && !QFile::remove(active.item.destinationPath)) {
+                    QFile::remove(partPath);
+                    fail(QStringLiteral("Cannot replace %1").arg(active.item.destinationPath));
+                    return;
+                }
+                if (!QFile::rename(partPath, active.item.destinationPath)) {
+                    QFile::remove(partPath);
+                    fail(QStringLiteral("Cannot move %1 to %2").arg(partPath, active.item.destinationPath));
+                    return;
+                }
+            } else {
+                ContentStore store(storeRoot);
+                auto stored = store.storeFile(partPath, active.item.sha1, true);
+                if (!stored) {
+                    QFile::remove(partPath);
+                    fail(stored.error());
+                    return;
+                }
+                auto linked = store.linkObject(active.item.sha1, active.item.destinationPath, true);
+                if (!linked) {
+                    fail(linked.error());
+                    return;
+                }
             }
 
             startNext();

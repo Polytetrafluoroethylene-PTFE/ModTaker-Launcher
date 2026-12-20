@@ -21,6 +21,7 @@ struct LaunchPaths {
     QString librariesDirectory;
     QString nativesDirectory;
     QString versionJar;
+    QString storeDirectory;
 };
 
 struct LaunchOptions {

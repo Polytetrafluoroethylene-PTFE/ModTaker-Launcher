@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
@@ -64,6 +65,9 @@ private slots:
     void rejectsInvalidStart();
     void rejectsDuplicateDestinations();
     void cancelDuringVerificationStopsCleanly();
+    void storeModeSharesObjectAndReusesAcrossRuns();
+    void storeModeSkipsValidLinkAndRepairsCorruptRegular();
+    void storeModeFailureAndCancelLeaveNoPartialOrLink();
 };
 
 void DownloadQueueTest::downloadsAndSkipsValidFiles()
@@ -299,6 +303,155 @@ void DownloadQueueTest::cancelDuringVerificationStopsCleanly()
     QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1, 5000);
     QVERIFY(failedSpy.isEmpty());
     QCOMPARE(readAll(fastPath), fastData);
+}
+
+void DownloadQueueTest::storeModeSharesObjectAndReusesAcrossRuns()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray data = QByteArrayLiteral("shared-download-content");
+    server.addFile(QStringLiteral("/a.bin"), data);
+    server.addFile(QStringLiteral("/b.bin"), data);
+    server.addFile(QStringLiteral("/c.bin"), data);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const QString storeRoot = root.filePath(QStringLiteral("store"));
+    const QString destA = root.filePath(QStringLiteral("one/a.bin"));
+    const QString destB = root.filePath(QStringLiteral("two/b.bin"));
+    const QString destC = root.filePath(QStringLiteral("three/c.bin"));
+
+    DownloadQueue queue;
+    queue.setStoreRoot(storeRoot);
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+    const QString sha1 = QString::fromLatin1(TestHttpServer::sha1(data));
+    const QString objectPath = root.filePath(QStringLiteral("store/") + sha1.left(2) + QLatin1Char('/') + sha1);
+
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/a.bin"), data, destA),
+                         makeItem(server, QStringLiteral("/b.bin"), data, destB)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(readAll(destA), data);
+    QCOMPARE(readAll(destB), data);
+    QVERIFY(QFileInfo(destA).isSymLink());
+    QVERIFY(QFileInfo(destB).isSymLink());
+    QCOMPARE(QFileInfo(destA).canonicalFilePath(), QFileInfo(objectPath).canonicalFilePath());
+    QCOMPARE(QFileInfo(destB).canonicalFilePath(), QFileInfo(objectPath).canonicalFilePath());
+    QCOMPARE(readAll(objectPath), data);
+
+    QStringList storedFiles;
+    QDirIterator it(storeRoot, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        storedFiles.append(it.next());
+    }
+    QCOMPARE(storedFiles.size(), 1);
+
+    server.resetRequests();
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/c.bin"), data, destC)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 2 || failedSpy.count() >= 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 2);
+    QCOMPARE(server.totalRequests(), 0);
+    QVERIFY(QFileInfo(destC).isSymLink());
+    QCOMPARE(QFileInfo(destC).canonicalFilePath(), QFileInfo(objectPath).canonicalFilePath());
+    QCOMPARE(readAll(destC), data);
+}
+
+void DownloadQueueTest::storeModeSkipsValidLinkAndRepairsCorruptRegular()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray data = QByteArrayLiteral("repairable-content");
+    server.addFile(QStringLiteral("/file.bin"), data);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const QString destination = root.filePath(QStringLiteral("nested/file.bin"));
+    const QString storeRoot = root.filePath(QStringLiteral("store"));
+
+    DownloadQueue queue;
+    queue.setStoreRoot(storeRoot);
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/file.bin"), data, destination)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QVERIFY(QFileInfo(destination).isSymLink());
+
+    server.resetRequests();
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/file.bin"), data, destination)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 2 || failedSpy.count() >= 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 2);
+    QCOMPARE(server.totalRequests(), 0);
+
+    QVERIFY(QFile::remove(destination));
+    writeAll(destination, QByteArrayLiteral("corrupt"));
+    QVERIFY(!QFileInfo(destination).isSymLink());
+    server.resetRequests();
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/file.bin"), data, destination)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 3 || failedSpy.count() >= 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 3);
+    QCOMPARE(server.totalRequests(), 0);
+    QVERIFY(QFileInfo(destination).isSymLink());
+    QCOMPARE(readAll(destination), data);
+
+    const QString sha1 = QString::fromLatin1(TestHttpServer::sha1(data));
+    const QString objectPath = root.filePath(QStringLiteral("store/") + sha1.left(2) + QLatin1Char('/') + sha1);
+    writeAll(objectPath, QByteArrayLiteral("corrupt-object"));
+    server.resetRequests();
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/file.bin"), data, destination)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 4 || failedSpy.count() >= 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 4);
+    QCOMPARE(server.requestCount(QStringLiteral("/file.bin")), 1);
+    QVERIFY(QFileInfo(destination).isSymLink());
+    QCOMPARE(readAll(destination), data);
+    QCOMPARE(readAll(objectPath), data);
+}
+
+void DownloadQueueTest::storeModeFailureAndCancelLeaveNoPartialOrLink()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray slowData = QByteArrayLiteral("slow-store-content");
+    server.addFile(QStringLiteral("/slow.bin"), slowData, 200, 5000);
+    const QByteArray expected = QByteArrayLiteral("expected-data");
+    server.addFile(QStringLiteral("/bad.bin"), QByteArrayLiteral("tampered"));
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const QString storeRoot = root.filePath(QStringLiteral("store"));
+    const QString slowPath = root.filePath(QStringLiteral("slow.bin"));
+
+    DownloadQueue queue;
+    queue.setStoreRoot(storeRoot);
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/slow.bin"), slowData, slowPath)}));
+    QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(QStringLiteral("/slow.bin")) == 1, 5000);
+    QVERIFY(QFileInfo::exists(slowPath + QStringLiteral(".part")));
+    queue.cancel();
+    QVERIFY(!QFileInfo::exists(slowPath));
+    QVERIFY(!QFileInfo::exists(slowPath + QStringLiteral(".part")));
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
+
+    const QString badPath = root.filePath(QStringLiteral("bad.bin"));
+    DownloadItem bad = makeItem(server, QStringLiteral("/bad.bin"), expected, badPath);
+    QVERIFY(queue.start({bad}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 5000);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(!QFileInfo::exists(badPath));
+    QVERIFY(!QFileInfo::exists(badPath + QStringLiteral(".part")));
+    QDirIterator it(storeRoot, QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(!it.hasNext());
 }
 
 QTEST_GUILESS_MAIN(DownloadQueueTest)

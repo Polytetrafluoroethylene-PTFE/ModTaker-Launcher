@@ -18,8 +18,7 @@ struct InstalledVersion {
     QString jsonPath;
 };
 
-QList<InstalledVersion> discoverInstalledVersions(const QString &gameRoot);
-LaunchPaths makeLocalLaunchPaths(const QString &gameRoot, const QString &versionId, const QString &javaExecutable);
+QList<InstalledVersion> discoverInstalledVersions(const QString &dataRoot);
 QStringList missingLaunchFiles(const VersionInfo &version, const ResolvedLibraries &libraries, const LaunchPaths &paths);
 
 } // namespace modtaker

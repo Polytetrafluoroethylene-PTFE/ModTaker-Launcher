@@ -19,6 +19,8 @@ add_library(modtaker_core STATIC
     src/core/common/result.hpp
     src/core/install/version_installer.cpp
     src/core/install/version_installer.hpp
+    src/core/instances/instances.cpp
+    src/core/instances/instances.hpp
     src/core/java/java_locator.cpp
     src/core/java/java_locator.hpp
     src/core/launch/command_builder.cpp
@@ -43,6 +45,8 @@ add_library(modtaker_core STATIC
     src/core/meta/version_manifest.hpp
     src/core/net/download_queue.cpp
     src/core/net/download_queue.hpp
+    src/core/store/content_store.cpp
+    src/core/store/content_store.hpp
 )
 target_include_directories(modtaker_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
 target_link_libraries(modtaker_core PUBLIC Qt6::Core Qt6::Network ZLIB::ZLIB)
@@ -78,6 +82,8 @@ add_modtaker_test(tst_native_extractor tests/unit/tst_native_extractor.cpp)
 add_modtaker_test(tst_asset_index tests/unit/tst_asset_index.cpp)
 add_modtaker_test(tst_download_queue tests/unit/tst_download_queue.cpp)
 add_modtaker_test(tst_version_installer tests/unit/tst_version_installer.cpp)
+add_modtaker_test(tst_content_store tests/unit/tst_content_store.cpp)
+add_modtaker_test(tst_instances tests/unit/tst_instances.cpp)
 
 qt_add_executable(tst_main_window
     tests/unit/tst_main_window.cpp

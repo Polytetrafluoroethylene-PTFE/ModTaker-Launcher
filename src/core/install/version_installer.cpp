@@ -86,6 +86,7 @@ bool VersionInstaller::install(const QString &gameRoot, const QString &versionId
 
     m_errorString.clear();
     m_gameRoot = QDir(root).absolutePath();
+    m_queue->setStoreRoot(QDir(m_gameRoot).filePath(QStringLiteral("store")));
     m_versionId = id;
     m_stage = InstallStage::None;
     m_operation = Operation::Install;

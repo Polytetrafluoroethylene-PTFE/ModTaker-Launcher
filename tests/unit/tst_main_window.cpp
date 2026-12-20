@@ -3,7 +3,10 @@
 
 #include <QtTest>
 
+#include <QApplication>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -14,15 +17,19 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include "common/json.hpp"
 #include "fixture_utils.hpp"
 #include "http_test_server.hpp"
 #include "install_test_fixture.hpp"
+#include "instances/instances.hpp"
 #include "meta/library_resolver.hpp"
 #include "meta/rule.hpp"
 #include "meta/version_info.hpp"
@@ -42,7 +49,7 @@ void touchFile(const QString &path)
     }
 }
 
-bool prepareGameRoot(const QString &rootPath)
+bool prepareGameRoot(const QString &rootPath, bool createDefaultInstance = true)
 {
     const QDir root(rootPath);
     const QString versionPath = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"));
@@ -72,6 +79,9 @@ bool prepareGameRoot(const QString &rootPath)
     }
     for (const ResolvedArtifact &artifact : libraries.value().nativeJars) {
         touchFile(librariesDir.filePath(artifact.relativePath));
+    }
+    if (createDefaultInstance) {
+        return createInstance(rootPath, QStringLiteral("default"), QStringLiteral("1.20.1")).isOk();
     }
     return true;
 }
@@ -118,9 +128,13 @@ private slots:
     void installsVersionFromManifest();
     void cancelsInstallation();
     void persistsSettings();
+    void loadsLegacyGameDirectorySetting();
     void filtersInstallVersions();
     void extractsLegacyNativesBeforeLaunch();
     void clearsJavaWhenNoCompatibleRuntime();
+    void createsInstanceFromDialog();
+    void changesInstanceVersion();
+    void deletesInstanceWithConfirmation();
 };
 
 void MainWindowTest::launchesInstalledVersionWithFakeJava()
@@ -135,17 +149,20 @@ void MainWindowTest::launchesInstalledVersionWithFakeJava()
     QVERIFY(server.isValid());
     const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
     MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
     auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
     auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
     auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
     auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
     auto *stopButton = window.findChild<QPushButton *>(QStringLiteral("stopButton"));
     auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
-    QVERIFY(gameDirEdit && versionCombo && nickEdit && javaEdit && playButton && stopButton && logView);
+    QVERIFY(dataDirEdit && instanceCombo && versionCombo && nickEdit && javaEdit && playButton && stopButton && logView);
 
-    gameDirEdit->setText(temp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
+    QCOMPARE(instanceCombo->count(), 1);
+    QCOMPARE(instanceCombo->currentText(), QStringLiteral("default"));
     QCOMPARE(versionCombo->count(), 1);
     QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
 
@@ -162,8 +179,11 @@ void MainWindowTest::launchesInstalledVersionWithFakeJava()
     QVERIFY2(output.contains(QStringLiteral("arg=--username\narg=TestPlayer")), qPrintable(output));
     QVERIFY2(output.contains(QStringLiteral("arg=--version\narg=1.20.1")), qPrintable(output));
     QVERIFY2(output.contains(QStringLiteral("arg=net.minecraft.client.main.Main")), qPrintable(output));
+    QVERIFY2(output.contains(QStringLiteral("arg=--gameDir\narg=")
+                            + QDir(QDir(temp.path()).filePath(QStringLiteral("instances/default/.minecraft"))).path()),
+             qPrintable(output));
     QVERIFY2(output.contains(QStringLiteral("El juego terminó (código 0).")), qPrintable(output));
-    QVERIFY(QDir(QDir(temp.path()).filePath(QStringLiteral("natives/1.20.1"))).exists());
+    QVERIFY(QDir(QDir(temp.path()).filePath(QStringLiteral("instances/default/natives"))).exists());
 }
 
 void MainWindowTest::reportsMissingFilesBeforeLaunch()
@@ -174,6 +194,8 @@ void MainWindowTest::reportsMissingFilesBeforeLaunch()
     const QString versionPath = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"));
     QDir().mkpath(QFileInfo(versionPath).absolutePath());
     QVERIFY(QFile::copy(QStringLiteral(MODTAKER_FIXTURES_DIR "/mojang/1.20.1.json"), versionPath));
+    auto instance = createInstance(temp.path(), QStringLiteral("default"), QStringLiteral("1.20.1"));
+    QVERIFY2(instance.isOk(), qPrintable(instance.error()));
     const QString fakeJava = writeFakeJava(temp.path());
     QVERIFY(!fakeJava.isEmpty());
 
@@ -181,16 +203,16 @@ void MainWindowTest::reportsMissingFilesBeforeLaunch()
     QVERIFY(server.isValid());
     const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
     MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
     auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
     auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
     auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
     auto *stopButton = window.findChild<QPushButton *>(QStringLiteral("stopButton"));
     auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
-    QVERIFY(gameDirEdit && nickEdit && javaEdit && playButton && stopButton && logView);
+    QVERIFY(dataDirEdit && nickEdit && javaEdit && playButton && stopButton && logView);
 
-    gameDirEdit->setText(temp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
     nickEdit->setText(QStringLiteral("TestPlayer"));
     javaEdit->setText(fakeJava);
     playButton->click();
@@ -216,29 +238,34 @@ void MainWindowTest::installsVersionFromManifest()
     const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
     MainWindow window(nullptr, options, settingsPath);
 
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
     auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
     auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
     auto *installButton = window.findChild<QPushButton *>(QStringLiteral("installButton"));
     auto *progressBar = window.findChild<QProgressBar *>(QStringLiteral("installProgressBar"));
     auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
     auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
-    QVERIFY(gameDirEdit && versionCombo && installVersionCombo && installButton && progressBar && playButton && logView);
+    QVERIFY(dataDirEdit && versionCombo && installVersionCombo && installButton && progressBar && playButton && logView);
 
     QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 1, 5000);
     QCOMPARE(installVersionCombo->currentText(), QStringLiteral("1.20.1"));
     QVERIFY(installButton->isEnabled());
 
-    gameDirEdit->setText(temp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
     installButton->click();
 
+    auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
+    QVERIFY(instanceCombo);
     QTRY_VERIFY_WITH_TIMEOUT(versionCombo->findText(QStringLiteral("1.20.1")) >= 0, 10000);
     QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
+    QCOMPARE(instanceCombo->count(), 0);
     QCOMPARE(progressBar->value(), 1000);
-    QVERIFY(playButton->isEnabled());
+    QVERIFY(!playButton->isEnabled());
     QVERIFY(logView->toPlainText().contains(QStringLiteral("Versión 1.20.1 instalada.")));
-    QVERIFY(QFileInfo::exists(QDir(temp.path()).filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"))));
+    const QString jarPath = QDir(temp.path()).filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"));
+    QVERIFY(QFileInfo::exists(jarPath));
+    QVERIFY(QFileInfo(jarPath).isSymLink());
 }
 
 void MainWindowTest::cancelsInstallation()
@@ -259,7 +286,7 @@ void MainWindowTest::cancelsInstallation()
     options.resourcesBaseUrl = fixture.resourcesBaseUrl;
     MainWindow window(nullptr, options, settingsPath);
 
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
     auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
     auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
     auto *installButton = window.findChild<QPushButton *>(QStringLiteral("installButton"));
@@ -268,13 +295,13 @@ void MainWindowTest::cancelsInstallation()
     auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
     auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("statusLabel"));
     auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
-    QVERIFY(gameDirEdit && versionCombo && installVersionCombo && installButton && cancelButton && progressBar
+    QVERIFY(dataDirEdit && versionCombo && installVersionCombo && installButton && cancelButton && progressBar
             && playButton && statusLabel && logView);
     QVERIFY(cancelButton->isHidden());
 
     QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 1, 5000);
-    gameDirEdit->setText(gameTemp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(gameTemp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
     installButton->click();
 
     QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(QStringLiteral("/client.jar")) == 1, 10000);
@@ -286,7 +313,7 @@ void MainWindowTest::cancelsInstallation()
     cancelButton->click();
     QVERIFY(cancelButton->isHidden());
     QVERIFY(installButton->isEnabled());
-    QVERIFY(playButton->isEnabled());
+    QVERIFY(!playButton->isEnabled());
     QCOMPARE(progressBar->value(), 0);
     QCOMPARE(statusLabel->text(), QStringLiteral("Instalación cancelada."));
     QVERIFY(logView->toPlainText().contains(QStringLiteral("Instalación cancelada.")));
@@ -318,15 +345,15 @@ void MainWindowTest::persistsSettings()
 
     {
         MainWindow window(nullptr, options, settingsPath);
-        auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+        auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
         auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
         auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
         auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
-        QVERIFY(gameDirEdit && installVersionCombo && nickEdit && javaEdit);
+        QVERIFY(dataDirEdit && installVersionCombo && nickEdit && javaEdit);
 
         QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 1, 5000);
-        gameDirEdit->setText(gameTemp.path());
-        QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+        dataDirEdit->setText(gameTemp.path());
+        QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
         nickEdit->setText(QStringLiteral("SavedPlayer"));
         QMetaObject::invokeMethod(nickEdit, "editingFinished", Qt::DirectConnection);
         javaEdit->setText(fakeJava);
@@ -337,20 +364,50 @@ void MainWindowTest::persistsSettings()
 
     {
         MainWindow window(nullptr, options, settingsPath);
-        auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+        auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+        auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
         auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
         auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
         auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
         auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
-        QVERIFY(gameDirEdit && versionCombo && installVersionCombo && nickEdit && javaEdit);
+        QVERIFY(dataDirEdit && instanceCombo && versionCombo && installVersionCombo && nickEdit && javaEdit);
 
         QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 1, 5000);
-        QCOMPARE(gameDirEdit->text(), gameTemp.path());
+        QCOMPARE(dataDirEdit->text(), gameTemp.path());
+        QCOMPARE(instanceCombo->currentText(), QStringLiteral("default"));
         QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
         QCOMPARE(nickEdit->text(), QStringLiteral("SavedPlayer"));
         QCOMPARE(javaEdit->text(), fakeJava);
         QCOMPARE(installVersionCombo->currentText(), QStringLiteral("1.20.1"));
     }
+}
+
+void MainWindowTest::loadsLegacyGameDirectorySetting()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(prepareGameRoot(temp.path()));
+    QTemporaryDir settingsTemp;
+    QVERIFY(settingsTemp.isValid());
+    const QString settingsPath = QDir(settingsTemp.path()).filePath(QStringLiteral("settings.ini"));
+    {
+        QSettings settings(settingsPath, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("gameDirectory"), temp.path());
+        settings.setValue(QStringLiteral("selectedInstance"), QStringLiteral("default"));
+        settings.sync();
+    }
+
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
+    auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
+    QVERIFY(dataDirEdit && instanceCombo && versionCombo);
+
+    QCOMPARE(dataDirEdit->text(), temp.path());
+    QCOMPARE(instanceCombo->currentText(), QStringLiteral("default"));
+    QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
 }
 
 void MainWindowTest::filtersInstallVersions()
@@ -462,29 +519,36 @@ void MainWindowTest::extractsLegacyNativesBeforeLaunch()
     versionFile.write(QJsonDocument(versionRoot).toJson(QJsonDocument::Compact));
     versionFile.close();
 
+    auto instance = createInstance(temp.path(), QStringLiteral("default"), QStringLiteral("legacy"));
+    QVERIFY2(instance.isOk(), qPrintable(instance.error()));
+
     const QString fakeJava = writeFakeJava(temp.path());
     QVERIFY(!fakeJava.isEmpty());
     TestHttpServer server;
     QVERIFY(server.isValid());
     const QString settingsPath = root.filePath(QStringLiteral("settings.ini"));
     MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
     auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
     auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
     auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
     auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
     auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
-    QVERIFY(gameDirEdit && versionCombo && nickEdit && javaEdit && playButton && logView);
+    QVERIFY(dataDirEdit && versionCombo && nickEdit && javaEdit && playButton && logView);
 
-    gameDirEdit->setText(temp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
     QCOMPARE(versionCombo->currentText(), QStringLiteral("legacy"));
     nickEdit->setText(QStringLiteral("TestPlayer"));
     javaEdit->setText(fakeJava);
     playButton->click();
 
     QTRY_VERIFY_WITH_TIMEOUT(logView->toPlainText().contains(QStringLiteral("El juego terminó")), 10000);
-    QFile extracted(root.filePath(QStringLiteral("natives/legacy/libdemo.so")));
+    const QString extractedPath = root.filePath(QStringLiteral("instances/default/natives/libdemo.so"));
+    QVERIFY(QFileInfo(extractedPath).isSymLink());
+    QVERIFY(QFileInfo(extractedPath).canonicalFilePath().startsWith(
+        QFileInfo(root.filePath(QStringLiteral("store"))).canonicalFilePath() + QLatin1Char('/')));
+    QFile extracted(extractedPath);
     QVERIFY(extracted.open(QIODevice::ReadOnly));
     QCOMPARE(extracted.readAll(), nativeBytes);
 }
@@ -509,17 +573,159 @@ void MainWindowTest::clearsJavaWhenNoCompatibleRuntime()
     QVERIFY(server.isValid());
     const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
     MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
-    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
     auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
     auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("statusLabel"));
-    QVERIFY(gameDirEdit && javaEdit && statusLabel);
+    QVERIFY(dataDirEdit && javaEdit && statusLabel);
 
     javaEdit->setText(QStringLiteral("/usr/bin/java"));
-    gameDirEdit->setText(temp.path());
-    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
 
     QVERIFY(javaEdit->text().isEmpty());
     QVERIFY(statusLabel->text().contains(QStringLiteral("Java 999")));
+}
+
+void MainWindowTest::createsInstanceFromDialog()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(prepareGameRoot(temp.path(), false));
+
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
+    auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
+    auto *newInstanceButton = window.findChild<QPushButton *>(QStringLiteral("newInstanceButton"));
+    auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
+    auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
+    QVERIFY(dataDirEdit && instanceCombo && versionCombo && newInstanceButton && playButton && logView);
+
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
+    QCOMPARE(instanceCombo->count(), 0);
+    QVERIFY(!playButton->isEnabled());
+
+    bool dialogHandled = false;
+    QTimer::singleShot(0, [&dialogHandled]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) {
+            return;
+        }
+        auto *nameEdit = dialog->findChild<QLineEdit *>(QStringLiteral("instanceNameEdit"));
+        auto *versionSelect = dialog->findChild<QComboBox *>(QStringLiteral("instanceVersionCombo"));
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        if (!nameEdit || !versionSelect || !buttons) {
+            return;
+        }
+        nameEdit->setText(QStringLiteral("Mi instancia"));
+        versionSelect->setCurrentText(QStringLiteral("1.20.1"));
+        buttons->button(QDialogButtonBox::Ok)->click();
+        dialogHandled = true;
+    });
+    newInstanceButton->click();
+
+    QVERIFY(dialogHandled);
+    QCOMPARE(instanceCombo->count(), 1);
+    QCOMPARE(instanceCombo->currentText(), QStringLiteral("Mi instancia"));
+    QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
+    QVERIFY(playButton->isEnabled());
+    QVERIFY(QDir(QDir(temp.path()).filePath(QStringLiteral("instances/Mi instancia/.minecraft"))).exists());
+    QVERIFY(QDir(QDir(temp.path()).filePath(QStringLiteral("instances/Mi instancia/natives"))).exists());
+    QVERIFY(logView->toPlainText().contains(QStringLiteral("Instancia Mi instancia creada.")));
+    const QList<Instance> instances = discoverInstances(temp.path());
+    QCOMPARE(instances.size(), 1);
+    QCOMPARE(instances.at(0).versionId, QStringLiteral("1.20.1"));
+}
+
+void MainWindowTest::changesInstanceVersion()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(prepareGameRoot(temp.path()));
+    const QDir root(temp.path());
+    const QString secondVersionPath = root.filePath(QStringLiteral("versions/1.21.11/1.21.11.json"));
+    QDir().mkpath(QFileInfo(secondVersionPath).absolutePath());
+    QVERIFY(QFile::copy(QStringLiteral(MODTAKER_FIXTURES_DIR "/mojang/1.21.11.json"), secondVersionPath));
+
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QString settingsPath = root.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
+    QVERIFY(dataDirEdit && versionCombo);
+
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
+    QCOMPARE(versionCombo->count(), 2);
+    QCOMPARE(versionCombo->currentText(), QStringLiteral("1.20.1"));
+
+    versionCombo->setCurrentText(QStringLiteral("1.21.11"));
+    QCOMPARE(discoverInstances(temp.path()).at(0).versionId, QStringLiteral("1.21.11"));
+    QCOMPARE(versionCombo->currentText(), QStringLiteral("1.21.11"));
+
+    const QString configPath = root.filePath(QStringLiteral("instances/default/instance.json"));
+    auto json = parseJsonObject([&configPath]() {
+        QFile file(configPath);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }());
+    QVERIFY(json.isOk());
+    QCOMPARE(json.value().value(QStringLiteral("versionId")).toString(), QStringLiteral("1.21.11"));
+
+    versionCombo->setCurrentText(QStringLiteral("1.20.1"));
+    QCOMPARE(discoverInstances(temp.path()).at(0).versionId, QStringLiteral("1.20.1"));
+}
+
+void MainWindowTest::deletesInstanceWithConfirmation()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(prepareGameRoot(temp.path()));
+    const QDir root(temp.path());
+    const QString savePath = root.filePath(QStringLiteral("instances/default/.minecraft/saves/world/level.dat"));
+    touchFile(savePath);
+    QVERIFY(QFileInfo::exists(savePath));
+
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QString settingsPath = root.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *instanceCombo = window.findChild<QComboBox *>(QStringLiteral("instanceCombo"));
+    auto *deleteButton = window.findChild<QPushButton *>(QStringLiteral("deleteInstanceButton"));
+    auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
+    auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
+    QVERIFY(dataDirEdit && instanceCombo && deleteButton && playButton && logView);
+
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
+    QCOMPARE(instanceCombo->currentText(), QStringLiteral("default"));
+    QVERIFY(playButton->isEnabled());
+
+    bool confirmed = false;
+    QTimer::singleShot(0, [&confirmed]() {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box) {
+            return;
+        }
+        if (auto *yes = box->button(QMessageBox::Yes)) {
+            yes->click();
+            confirmed = true;
+        }
+    });
+    deleteButton->click();
+
+    QVERIFY(confirmed);
+    QCOMPARE(instanceCombo->count(), 0);
+    QVERIFY(!playButton->isEnabled());
+    QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("instances/default"))));
+    QVERIFY(QFileInfo::exists(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"))));
+    QVERIFY(QFileInfo::exists(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"))));
+    QVERIFY(logView->toPlainText().contains(QStringLiteral("Instancia default eliminada.")));
 }
 
 QTEST_MAIN(MainWindowTest)

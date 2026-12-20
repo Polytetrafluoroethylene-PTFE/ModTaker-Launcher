@@ -51,14 +51,36 @@ QString assetPath(const QDir &root, const QString &hash)
     return root.filePath(QStringLiteral("assets/objects/") + hash.left(2) + QLatin1Char('/') + hash);
 }
 
+QString storeObjectPath(const QDir &root, const QString &sha1)
+{
+    return root.filePath(QStringLiteral("store/") + sha1.left(2) + QLatin1Char('/') + sha1);
+}
+
+void verifyStoredLink(const QDir &root, const QString &path, const QString &sha1, const QByteArray &expected)
+{
+    QVERIFY2(QFileInfo(path).isSymLink(), qPrintable(path));
+    const QString object = storeObjectPath(root, sha1);
+    QVERIFY2(QFileInfo(object).isFile(), qPrintable(object));
+    QCOMPARE(QFileInfo(path).canonicalFilePath(), QFileInfo(object).canonicalFilePath());
+    QCOMPARE(readAll(path), expected);
+    QCOMPARE(readAll(object), expected);
+}
+
 void verifyInstalledFixture(const QDir &root, const FakeInstallFixture &fixture, const TestHttpServer &server)
 {
-    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"))), fixture.versionJson);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"))), fixture.clientJar);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.libraryPath)), fixture.libraryJar);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("assets/indexes/test-assets.json"))), fixture.assetIndex);
-    QCOMPARE(readAll(assetPath(root, fixture.assetHash1)), fixture.assetData1);
-    QCOMPARE(readAll(assetPath(root, fixture.assetHash2)), fixture.assetData2);
+    const QString versionJson = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"));
+    const QString clientJar = root.filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"));
+    const QString libraryJar = root.filePath(QStringLiteral("libraries/") + fixture.libraryPath);
+    const QString assetIndex = root.filePath(QStringLiteral("assets/indexes/test-assets.json"));
+    verifyStoredLink(root, versionJson, QString::fromLatin1(TestHttpServer::sha1(fixture.versionJson)),
+                     fixture.versionJson);
+    verifyStoredLink(root, clientJar, QString::fromLatin1(TestHttpServer::sha1(fixture.clientJar)), fixture.clientJar);
+    verifyStoredLink(root, libraryJar, QString::fromLatin1(TestHttpServer::sha1(fixture.libraryJar)),
+                     fixture.libraryJar);
+    verifyStoredLink(root, assetIndex, QString::fromLatin1(TestHttpServer::sha1(fixture.assetIndex)),
+                     fixture.assetIndex);
+    verifyStoredLink(root, assetPath(root, fixture.assetHash1), fixture.assetHash1, fixture.assetData1);
+    verifyStoredLink(root, assetPath(root, fixture.assetHash2), fixture.assetHash2, fixture.assetData2);
 
     QCOMPARE(server.requestCount(QStringLiteral("/version.json")), 1);
     QCOMPARE(server.requestCount(QStringLiteral("/assets/index.json")), 1);
@@ -155,14 +177,23 @@ void VersionInstallerTest::installsLegacyVersionWithNativeClassifier()
     QCOMPARE(readAll(root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
                                     + fixture.versionId + QStringLiteral(".json"))),
              fixture.versionJson);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
-                                    + fixture.versionId + QStringLiteral(".jar"))),
-             fixture.clientJar);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.libraryPath)), fixture.libraryJar);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.nativePath)), fixture.nativeJar);
-    QCOMPARE(readAll(root.filePath(QStringLiteral("assets/indexes/test-assets.json"))), fixture.assetIndex);
-    QCOMPARE(readAll(assetPath(root, fixture.assetHash1)), fixture.assetData1);
-    QCOMPARE(readAll(assetPath(root, fixture.assetHash2)), fixture.assetData2);
+    const QString versionJson = root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
+                                              + fixture.versionId + QStringLiteral(".json"));
+    const QString clientJar = root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
+                                            + fixture.versionId + QStringLiteral(".jar"));
+    const QString libraryJar = root.filePath(QStringLiteral("libraries/") + fixture.libraryPath);
+    const QString nativeJar = root.filePath(QStringLiteral("libraries/") + fixture.nativePath);
+    verifyStoredLink(root, versionJson, QString::fromLatin1(TestHttpServer::sha1(fixture.versionJson)),
+                     fixture.versionJson);
+    verifyStoredLink(root, clientJar, QString::fromLatin1(TestHttpServer::sha1(fixture.clientJar)), fixture.clientJar);
+    verifyStoredLink(root, libraryJar, QString::fromLatin1(TestHttpServer::sha1(fixture.libraryJar)),
+                     fixture.libraryJar);
+    verifyStoredLink(root, nativeJar, QString::fromLatin1(TestHttpServer::sha1(fixture.nativeJar)),
+                     fixture.nativeJar);
+    verifyStoredLink(root, root.filePath(QStringLiteral("assets/indexes/test-assets.json")),
+                     QString::fromLatin1(TestHttpServer::sha1(fixture.assetIndex)), fixture.assetIndex);
+    verifyStoredLink(root, assetPath(root, fixture.assetHash1), fixture.assetHash1, fixture.assetData1);
+    verifyStoredLink(root, assetPath(root, fixture.assetHash2), fixture.assetHash2, fixture.assetData2);
     QCOMPARE(server.requestCount(QStringLiteral("/libraries/native.jar")), 1);
 }
 
@@ -193,17 +224,30 @@ void VersionInstallerTest::reinstallSkipsValidFilesAndRepairsCorrupt()
     QCOMPARE(server.totalRequests(), 0);
 
     const QString corruptAsset = assetPath(root, fixture.assetHash2);
+    QVERIFY(QFileInfo(corruptAsset).isSymLink());
+    QVERIFY(QFile::remove(corruptAsset));
     writeAll(corruptAsset, QByteArrayLiteral("corrupt"));
+    QVERIFY(!QFileInfo(corruptAsset).isSymLink());
     server.resetRequests();
     QVERIFY(installer.install(temp.path(), fixture.versionId));
     QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 3 || failedSpy.count() >= 1, 10000);
     QVERIFY(failedSpy.isEmpty());
     QCOMPARE(finishedSpy.count(), 3);
+    QCOMPARE(server.totalRequests(), 0);
+    verifyStoredLink(root, corruptAsset, fixture.assetHash2, fixture.assetData2);
+
+    const QString storeObject = storeObjectPath(root, fixture.assetHash2);
+    writeAll(storeObject, QByteArrayLiteral("corrupt-object"));
+    server.resetRequests();
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 4 || failedSpy.count() >= 1, 10000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.count(), 4);
     QCOMPARE(server.requestCount(QStringLiteral("/resources/") + fixture.assetHash2.left(2) + QLatin1Char('/')
                                  + fixture.assetHash2),
              1);
     QCOMPARE(server.requestCount(QStringLiteral("/client.jar")), 0);
-    QCOMPARE(readAll(corruptAsset), fixture.assetData2);
+    verifyStoredLink(root, corruptAsset, fixture.assetHash2, fixture.assetData2);
 }
 
 void VersionInstallerTest::autoFetchesManifestOnInstall()

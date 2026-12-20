@@ -3,6 +3,9 @@
 
 #include "native_extractor.hpp"
 
+#include "store/content_store.hpp"
+
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -211,7 +214,10 @@ Result<QByteArray> readEntryData(const QByteArray &data, const ZipEntry &entry)
     return Result<QByteArray>::success(output);
 }
 
-Result<bool> extractJar(const QString &jarPath, const QString &nativesDirectory, QStringList *extractedFiles)
+Result<bool> extractJar(const QString &jarPath,
+                        const QString &nativesDirectory,
+                        ContentStore &store,
+                        QStringList *extractedFiles)
 {
     QFile jar(jarPath);
     if (!jar.open(QIODevice::ReadOnly)) {
@@ -233,17 +239,16 @@ Result<bool> extractJar(const QString &jarPath, const QString &nativesDirectory,
             return Result<bool>::failure(QStringLiteral("%1: %2").arg(jarPath, contents.error()));
         }
 
+        const QString sha1 = QString::fromLatin1(
+            QCryptographicHash::hash(contents.value(), QCryptographicHash::Sha1).toHex());
+        auto stored = store.storeBytes(contents.value(), sha1);
+        if (!stored) {
+            return Result<bool>::failure(QStringLiteral("%1: %2").arg(jarPath, stored.error()));
+        }
         const QString destination = QDir(nativesDirectory).filePath(entry.path);
-        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            return Result<bool>::failure(QStringLiteral("Cannot create directory for %1").arg(destination));
-        }
-        QSaveFile file(destination);
-        if (!file.open(QIODevice::WriteOnly)) {
-            return Result<bool>::failure(QStringLiteral("Cannot write %1: %2").arg(destination, file.errorString()));
-        }
-        file.write(contents.value());
-        if (!file.commit()) {
-            return Result<bool>::failure(QStringLiteral("Cannot save %1: %2").arg(destination, file.errorString()));
+        auto linked = store.linkObject(sha1, destination, true);
+        if (!linked) {
+            return Result<bool>::failure(QStringLiteral("Cannot write %1: %2").arg(destination, linked.error()));
         }
         if (!extractedFiles->contains(entry.path)) {
             extractedFiles->append(entry.path);
@@ -326,6 +331,9 @@ Result<bool> extractNativeLibraries(const ResolvedLibraries &libraries, const La
     if (libraries.nativeJars.isEmpty()) {
         return Result<bool>::success(true);
     }
+    if (paths.storeDirectory.isEmpty()) {
+        return Result<bool>::failure(QStringLiteral("Store directory is not configured"));
+    }
     if (!QDir().mkpath(paths.nativesDirectory)) {
         return Result<bool>::failure(QStringLiteral("Cannot create natives directory %1").arg(paths.nativesDirectory));
     }
@@ -333,10 +341,11 @@ Result<bool> extractNativeLibraries(const ResolvedLibraries &libraries, const La
         return Result<bool>::success(true);
     }
 
+    ContentStore store(paths.storeDirectory);
     const QDir librariesDirectory(paths.librariesDirectory);
     QStringList extractedFiles;
     for (const ResolvedArtifact &native : libraries.nativeJars) {
-        auto result = extractJar(librariesDirectory.filePath(native.relativePath), paths.nativesDirectory,
+        auto result = extractJar(librariesDirectory.filePath(native.relativePath), paths.nativesDirectory, store,
                                  &extractedFiles);
         if (!result) {
             return Result<bool>::failure(QStringLiteral("%1: %2").arg(native.name, result.error()));

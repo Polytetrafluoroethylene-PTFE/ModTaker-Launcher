@@ -4,8 +4,12 @@
 #pragma once
 
 #include "install/version_installer.hpp"
+#include "instances/instances.hpp"
 
+#include <QList>
 #include <QMainWindow>
+
+#include <optional>
 
 class QCloseEvent;
 class QComboBox;
@@ -35,9 +39,13 @@ protected:
 private:
     void loadSettings();
     void persistSettings();
-    void chooseGameDirectory();
+    void chooseDataDirectory();
     void chooseJavaExecutable();
-    void refreshVersions();
+    void refreshData(const QString &selectInstanceId = QString());
+    void handleInstanceChanged();
+    void handleVersionChanged();
+    void createNewInstance();
+    void deleteSelectedInstance();
     void updateJavaForVersion();
     void populateInstallVersions();
     void installSelectedVersion();
@@ -46,14 +54,18 @@ private:
     void stopGame();
     void appendLog(const QString &text);
     void updateControls();
+    std::optional<Instance> currentInstance() const;
 
-    QLineEdit *m_gameDirectoryEdit = nullptr;
+    QLineEdit *m_dataDirectoryEdit = nullptr;
+    QComboBox *m_instanceCombo = nullptr;
+    QPushButton *m_newInstanceButton = nullptr;
+    QPushButton *m_deleteInstanceButton = nullptr;
     QComboBox *m_versionCombo = nullptr;
     QLineEdit *m_nickEdit = nullptr;
     QLineEdit *m_javaEdit = nullptr;
     QComboBox *m_installVersionCombo = nullptr;
     QProgressBar *m_installProgress = nullptr;
-    QPushButton *m_browseGameDirectoryButton = nullptr;
+    QPushButton *m_browseDataDirectoryButton = nullptr;
     QPushButton *m_browseJavaButton = nullptr;
     QPushButton *m_playButton = nullptr;
     QPushButton *m_stopButton = nullptr;
@@ -64,7 +76,9 @@ private:
     GameProcess *m_process = nullptr;
     VersionInstaller *m_installer = nullptr;
     QSettings *m_settings = nullptr;
+    QList<Instance> m_instances;
     bool m_installing = false;
+    bool m_refreshing = false;
 };
 
 } // namespace modtaker

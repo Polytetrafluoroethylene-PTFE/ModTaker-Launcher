@@ -3,7 +3,9 @@
 
 #include <QtTest>
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -58,7 +60,13 @@ LaunchPaths pathsFor(const QString &root)
     paths.assetsDirectory = QDir(root).filePath(QStringLiteral("assets"));
     paths.versionJar = QDir(root).filePath(QStringLiteral("versions/demo/demo.jar"));
     paths.javaExecutable = QStringLiteral("/jdk/bin/java");
+    paths.storeDirectory = QDir(root).filePath(QStringLiteral("store"));
     return paths;
+}
+
+QString sha1Of(const QByteArray &data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
 }
 
 Result<bool> extractArchive(const QString &root, const QByteArray &archive)
@@ -84,6 +92,8 @@ private slots:
     void skipsExtractionWhenMarkerMatches();
     void reextractsWhenMarkerIsStale();
     void reextractsWhenExtractedFileIsDeleted();
+    void reextractsWhenSymlinkIsBroken();
+    void sharesStoredNativesBetweenInstances();
 };
 
 void NativeExtractorTest::extractsStoredAndDeflatedEntries()
@@ -106,6 +116,9 @@ void NativeExtractorTest::extractsStoredAndDeflatedEntries()
 
     QCOMPARE(readBytes(QDir(paths.nativesDirectory).filePath(QStringLiteral("linux/x64/liblwjgl.so"))), largeData);
     QCOMPARE(readBytes(storedPath), QByteArrayLiteral("stored-bytes"));
+    QVERIFY(QFileInfo(storedPath).isSymLink());
+    QVERIFY(QFileInfo(storedPath).canonicalFilePath().startsWith(
+        QFileInfo(paths.storeDirectory).canonicalFilePath() + QLatin1Char('/')));
 }
 
 void NativeExtractorTest::skipsMetaInfAndDirectories()
@@ -242,6 +255,73 @@ void NativeExtractorTest::reextractsWhenExtractedFileIsDeleted()
     const auto second = extractNativeLibraries(librariesWithNative(), paths);
     QVERIFY2(second.isOk(), qPrintable(second.error()));
     QCOMPARE(readBytes(nativePath), QByteArrayLiteral("payload"));
+}
+
+void NativeExtractorTest::reextractsWhenSymlinkIsBroken()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray payload = QByteArrayLiteral("payload");
+    const QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), payload, false},
+    });
+    const auto first = extractArchive(temp.path(), archive);
+    QVERIFY2(first.isOk(), qPrintable(first.error()));
+
+    const LaunchPaths paths = pathsFor(temp.path());
+    const QString nativePath = QDir(paths.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    const QString objectPath = QDir(paths.storeDirectory).filePath(
+        sha1Of(payload).left(2) + QLatin1Char('/') + sha1Of(payload));
+    QVERIFY(QFileInfo(nativePath).isSymLink());
+    QVERIFY(QFile::remove(objectPath));
+    QVERIFY(QFileInfo(nativePath).isSymLink());
+    QVERIFY(!QFileInfo(nativePath).isFile());
+
+    const auto second = extractNativeLibraries(librariesWithNative(), paths);
+    QVERIFY2(second.isOk(), qPrintable(second.error()));
+    QCOMPARE(readBytes(nativePath), payload);
+    QCOMPARE(readBytes(objectPath), payload);
+    QVERIFY(QFileInfo(nativePath).isSymLink());
+}
+
+void NativeExtractorTest::sharesStoredNativesBetweenInstances()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray payload = QByteArrayLiteral("shared-native-payload");
+    const QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), payload, false},
+    });
+    const LaunchPaths pathsA = pathsFor(temp.path());
+    QVERIFY(writeBytes(QDir(pathsA.librariesDirectory).filePath(kNativeRelativePath), archive));
+
+    LaunchPaths pathsB = pathsA;
+    pathsB.nativesDirectory = QDir(temp.path()).filePath(QStringLiteral("instances/two/natives"));
+    const ResolvedLibraries libraries = librariesWithNative(sha1Of(archive));
+
+    auto first = extractNativeLibraries(libraries, pathsA);
+    auto second = extractNativeLibraries(libraries, pathsB);
+    QVERIFY2(first.isOk(), qPrintable(first.error()));
+    QVERIFY2(second.isOk(), qPrintable(second.error()));
+
+    const QString nativeA = QDir(pathsA.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    const QString nativeB = QDir(pathsB.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    const QString objectPath = QDir(pathsA.storeDirectory).filePath(
+        sha1Of(payload).left(2) + QLatin1Char('/') + sha1Of(payload));
+    QVERIFY(QFileInfo(nativeA).isSymLink());
+    QVERIFY(QFileInfo(nativeB).isSymLink());
+    QCOMPARE(QFileInfo(nativeA).canonicalFilePath(), QFileInfo(objectPath).canonicalFilePath());
+    QCOMPARE(QFileInfo(nativeB).canonicalFilePath(), QFileInfo(objectPath).canonicalFilePath());
+    QCOMPARE(readBytes(nativeA), payload);
+    QCOMPARE(readBytes(nativeB), payload);
+
+    int storedFiles = 0;
+    QDirIterator it(pathsA.storeDirectory, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        ++storedFiles;
+    }
+    QCOMPARE(storedFiles, 1);
 }
 
 QTEST_GUILESS_MAIN(NativeExtractorTest)

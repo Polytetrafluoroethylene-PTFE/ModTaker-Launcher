@@ -372,6 +372,10 @@ void MainWindowTest::filtersInstallVersions()
         entry(QStringLiteral("1.21.11"), QStringLiteral("release")),
         entry(QStringLiteral("25.2"), QStringLiteral("release")),
         entry(QStringLiteral("1.12.2"), QStringLiteral("release")),
+        entry(QStringLiteral("1.8.9"), QStringLiteral("release")),
+        entry(QStringLiteral("1.7.10"), QStringLiteral("release")),
+        entry(QStringLiteral("1.7.9"), QStringLiteral("release")),
+        entry(QStringLiteral("1.6.4"), QStringLiteral("release")),
         entry(QStringLiteral("24w14a"), QStringLiteral("snapshot")),
     };
     const QJsonObject manifest{
@@ -390,9 +394,12 @@ void MainWindowTest::filtersInstallVersions()
 
     auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
     QVERIFY(installVersionCombo);
-    QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 2, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 5, 5000);
     QCOMPARE(installVersionCombo->itemText(0), QStringLiteral("26.4.1"));
     QCOMPARE(installVersionCombo->itemText(1), QStringLiteral("1.21.11"));
+    QCOMPARE(installVersionCombo->itemText(2), QStringLiteral("1.12.2"));
+    QCOMPARE(installVersionCombo->itemText(3), QStringLiteral("1.8.9"));
+    QCOMPARE(installVersionCombo->itemText(4), QStringLiteral("1.7.10"));
 }
 
 void MainWindowTest::extractsLegacyNativesBeforeLaunch()

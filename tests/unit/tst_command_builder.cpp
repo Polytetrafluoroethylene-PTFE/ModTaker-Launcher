@@ -62,6 +62,8 @@ class CommandBuilderTest : public QObject
 private slots:
     void buildsLinuxCommand();
     void builds2641LinuxCommand();
+    void builds1710LinuxCommand();
+    void builds1122LinuxCommand();
     void addsCustomResolution();
     void buildsWindowsCommand();
     void buildsMacosCommand();
@@ -145,6 +147,58 @@ void CommandBuilderTest::builds2641LinuxCommand()
         QStringLiteral("--versionType"), QStringLiteral("release"),
     };
     QCOMPARE(built.arguments.mid(cpIndex + 3), expectedGameArgs);
+}
+
+void CommandBuilderTest::builds1710LinuxCommand()
+{
+    const auto command = buildFor(QStringLiteral("1.7.10.json"), makeEnvironment(QStringLiteral("linux")), defaultPaths());
+    QVERIFY2(command.isOk(), qPrintable(command.error()));
+    const LaunchCommand &built = command.value();
+
+    QCOMPARE(built.program, QStringLiteral("/jdk/bin/java"));
+    QCOMPARE(built.workingDirectory, QStringLiteral("/instances/demo/game"));
+    QCOMPARE(built.arguments.first(), QStringLiteral("-Djava.library.path=/instances/demo/natives"));
+    QVERIFY(built.arguments.contains(QStringLiteral("-Dminecraft.launcher.brand=ModTaker")));
+    QVERIFY(built.arguments.contains(QStringLiteral("-Dminecraft.launcher.version=0.1.0")));
+
+    const qsizetype cpIndex = built.arguments.indexOf(QStringLiteral("-cp"));
+    QVERIFY(cpIndex >= 0);
+    const QString classpath = built.arguments.at(cpIndex + 1);
+    QCOMPARE(classpath.split(QLatin1Char(':')).size(), 30);
+    QVERIFY(classpath.endsWith(QStringLiteral("/game/versions/demo/demo.jar")));
+    QVERIFY(!classpath.contains(QStringLiteral("twitch-platform")));
+    QVERIFY(!classpath.contains(QStringLiteral("lwjgl-platform")));
+    QCOMPARE(built.arguments.at(cpIndex + 2), QStringLiteral("net.minecraft.client.main.Main"));
+
+    const QStringList expectedGameArgs = {
+        QStringLiteral("--username"), QStringLiteral("Notch"),
+        QStringLiteral("--version"), QStringLiteral("1.7.10"),
+        QStringLiteral("--gameDir"), QStringLiteral("/instances/demo/game"),
+        QStringLiteral("--assetsDir"), QStringLiteral("/game/assets"),
+        QStringLiteral("--assetIndex"), QStringLiteral("1.7.10"),
+        QStringLiteral("--uuid"), QStringLiteral("b50ad385-829d-3141-a216-7e7d7539ba7f"),
+        QStringLiteral("--accessToken"), QStringLiteral("0"),
+        QStringLiteral("--userProperties"), QStringLiteral("{}"),
+        QStringLiteral("--userType"), QStringLiteral("legacy"),
+    };
+    QCOMPARE(built.arguments.mid(cpIndex + 3), expectedGameArgs);
+}
+
+void CommandBuilderTest::builds1122LinuxCommand()
+{
+    const auto command = buildFor(QStringLiteral("1.12.2.json"), makeEnvironment(QStringLiteral("linux")), defaultPaths());
+    QVERIFY2(command.isOk(), qPrintable(command.error()));
+    const LaunchCommand &built = command.value();
+
+    const qsizetype cpIndex = built.arguments.indexOf(QStringLiteral("-cp"));
+    QVERIFY(cpIndex >= 0);
+    const QString classpath = built.arguments.at(cpIndex + 1);
+    QCOMPARE(classpath.split(QLatin1Char(':')).size(), 34);
+    QVERIFY(classpath.contains(QStringLiteral("lwjgl-platform-2.9.4-nightly-20150209.jar")));
+    QCOMPARE(built.arguments.at(cpIndex + 2), QStringLiteral("net.minecraft.client.main.Main"));
+    QVERIFY(built.arguments.contains(QStringLiteral("--assetIndex")));
+    QCOMPARE(built.arguments.at(built.arguments.indexOf(QStringLiteral("--assetIndex")) + 1), QStringLiteral("1.12"));
+    QCOMPARE(built.arguments.at(built.arguments.indexOf(QStringLiteral("--versionType")) + 1), QStringLiteral("release"));
 }
 
 void CommandBuilderTest::addsCustomResolution()

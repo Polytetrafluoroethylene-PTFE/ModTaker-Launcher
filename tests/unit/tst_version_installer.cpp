@@ -80,6 +80,7 @@ class VersionInstallerTest : public QObject
 
 private slots:
     void fetchesManifestAndInstalls();
+    void installsLegacyVersionWithNativeClassifier();
     void reinstallSkipsValidFilesAndRepairsCorrupt();
     void autoFetchesManifestOnInstall();
     void failsOnUnknownVersion();
@@ -129,6 +130,40 @@ void VersionInstallerTest::fetchesManifestAndInstalls()
     const QList<QVariant> lastProgress = progressSpy.last();
     QCOMPARE(lastProgress.at(0).toLongLong(), expectedTotal);
     QCOMPARE(lastProgress.at(1).toLongLong(), expectedTotal);
+}
+
+void VersionInstallerTest::installsLegacyVersionWithNativeClassifier()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server, true);
+    QVERIFY(!fixture.nativePath.isEmpty());
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsFor(fixture));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), fixture.versionId));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 10000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(finishedSpy.at(0).at(0).toString(), fixture.versionId);
+
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
+                                    + fixture.versionId + QStringLiteral(".json"))),
+             fixture.versionJson);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/") + fixture.versionId + QLatin1Char('/')
+                                    + fixture.versionId + QStringLiteral(".jar"))),
+             fixture.clientJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.libraryPath)), fixture.libraryJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("libraries/") + fixture.nativePath)), fixture.nativeJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("assets/indexes/test-assets.json"))), fixture.assetIndex);
+    QCOMPARE(readAll(assetPath(root, fixture.assetHash1)), fixture.assetData1);
+    QCOMPARE(readAll(assetPath(root, fixture.assetHash2)), fixture.assetData2);
+    QCOMPARE(server.requestCount(QStringLiteral("/libraries/native.jar")), 1);
 }
 
 void VersionInstallerTest::reinstallSkipsValidFilesAndRepairsCorrupt()

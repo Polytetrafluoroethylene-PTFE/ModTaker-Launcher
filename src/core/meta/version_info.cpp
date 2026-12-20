@@ -6,6 +6,7 @@
 #include "common/path_validation.hpp"
 
 #include <QJsonArray>
+#include <QRegularExpression>
 
 namespace modtaker {
 
@@ -319,20 +320,38 @@ Result<VersionInfo> VersionInfo::fromJson(const QJsonObject &root)
         version.libraries.append(library.value());
     }
 
-    const QJsonValue argumentsValue = root.value(QStringLiteral("arguments"));
-    if (!argumentsValue.isObject()) {
-        return Result<VersionInfo>::failure(
-            QStringLiteral("version.arguments must be an object; only Minecraft 1.13+ version JSON is supported"));
-    }
-    const QJsonObject argumentsObject = argumentsValue.toObject();
+    QList<ArgumentEntry> game;
+    QList<ArgumentEntry> jvm;
+    if (root.contains(QStringLiteral("arguments"))) {
+        const QJsonValue argumentsValue = root.value(QStringLiteral("arguments"));
+        if (!argumentsValue.isObject()) {
+            return Result<VersionInfo>::failure(QStringLiteral("version.arguments must be an object"));
+        }
+        const QJsonObject argumentsObject = argumentsValue.toObject();
 
-    auto game = parseArgumentEntries(argumentsObject.value(QStringLiteral("game")), QStringLiteral("version.arguments.game"));
-    if (!game) {
-        return Result<VersionInfo>::failure(game.error());
-    }
-    auto jvm = parseArgumentEntries(argumentsObject.value(QStringLiteral("jvm")), QStringLiteral("version.arguments.jvm"));
-    if (!jvm) {
-        return Result<VersionInfo>::failure(jvm.error());
+        auto parsedGame = parseArgumentEntries(argumentsObject.value(QStringLiteral("game")), QStringLiteral("version.arguments.game"));
+        if (!parsedGame) {
+            return Result<VersionInfo>::failure(parsedGame.error());
+        }
+        auto parsedJvm = parseArgumentEntries(argumentsObject.value(QStringLiteral("jvm")), QStringLiteral("version.arguments.jvm"));
+        if (!parsedJvm) {
+            return Result<VersionInfo>::failure(parsedJvm.error());
+        }
+        game = parsedGame.value();
+        jvm = parsedJvm.value();
+    } else {
+        const QJsonValue legacyValue = root.value(QStringLiteral("minecraftArguments"));
+        if (!legacyValue.isString()) {
+            return Result<VersionInfo>::failure(
+                QStringLiteral("version.arguments or version.minecraftArguments is required"));
+        }
+        const QString legacy = legacyValue.toString().trimmed();
+        if (legacy.isEmpty()) {
+            return Result<VersionInfo>::failure(QStringLiteral("version.minecraftArguments must not be empty"));
+        }
+        ArgumentEntry entry;
+        entry.values = legacy.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        game.append(entry);
     }
 
     version.id = id.value();
@@ -343,8 +362,8 @@ Result<VersionInfo> VersionInfo::fromJson(const QJsonObject &root)
     version.client = client.value();
     version.javaVersion.component = component.value();
     version.javaVersion.majorVersion = majorValue.toInt();
-    version.arguments.game = game.value();
-    version.arguments.jvm = jvm.value();
+    version.arguments.game = game;
+    version.arguments.jvm = jvm;
 
     return Result<VersionInfo>::success(version);
 }

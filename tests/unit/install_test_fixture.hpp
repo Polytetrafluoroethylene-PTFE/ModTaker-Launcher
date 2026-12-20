@@ -4,6 +4,7 @@
 #pragma once
 
 #include "http_test_server.hpp"
+#include "meta/rule.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,8 +16,10 @@ struct FakeInstallFixture {
     QString versionId = QStringLiteral("1.20.1");
     QString assetIndexId = QStringLiteral("test-assets");
     QString libraryPath = QStringLiteral("com/example/demo/1.0/demo-1.0.jar");
+    QString nativePath;
     QByteArray clientJar = QByteArrayLiteral("fake-client-jar");
     QByteArray libraryJar = QByteArrayLiteral("fake-library-jar");
+    QByteArray nativeJar = QByteArrayLiteral("fake-native-jar");
     QByteArray assetData1 = QByteArrayLiteral("fake-asset-one");
     QByteArray assetData2 = QByteArrayLiteral("fake-asset-two");
     QByteArray versionJson;
@@ -27,9 +30,12 @@ struct FakeInstallFixture {
     QUrl resourcesBaseUrl;
 };
 
-inline FakeInstallFixture registerFakeInstall(TestHttpServer &server)
+inline FakeInstallFixture registerFakeInstall(TestHttpServer &server, bool legacy = false)
 {
     FakeInstallFixture fixture;
+    if (legacy) {
+        fixture.versionId = QStringLiteral("1.7.10");
+    }
     fixture.assetHash1 = QString::fromLatin1(TestHttpServer::sha1(fixture.assetData1));
     fixture.assetHash2 = QString::fromLatin1(TestHttpServer::sha1(fixture.assetData2));
 
@@ -60,6 +66,29 @@ inline FakeInstallFixture registerFakeInstall(TestHttpServer &server)
         {QStringLiteral("name"), QStringLiteral("com.example:demo:1.0")},
         {QStringLiteral("downloads"), QJsonObject{{QStringLiteral("artifact"), libraryArtifact}}},
     };
+    const modtaker::Environment environment = modtaker::Environment::current();
+    const QString nativeClassifier = QStringLiteral("natives-") + environment.osName;
+    if (legacy) {
+        fixture.nativePath = QStringLiteral("com/example/native-demo/1.0/native-demo-1.0-")
+            + nativeClassifier + QStringLiteral(".jar");
+    }
+    QJsonArray libraries{library};
+    if (legacy) {
+        const QJsonObject nativeArtifact{
+            {QStringLiteral("path"), fixture.nativePath},
+            {QStringLiteral("url"), server.url(QStringLiteral("/libraries/native.jar")).toString()},
+            {QStringLiteral("sha1"), QString::fromLatin1(TestHttpServer::sha1(fixture.nativeJar))},
+            {QStringLiteral("size"), fixture.nativeJar.size()},
+        };
+        const QJsonObject classifiersObject{{nativeClassifier, nativeArtifact}};
+        const QJsonObject downloadsObject{{QStringLiteral("classifiers"), classifiersObject}};
+        const QJsonObject nativesObject{{environment.osName, nativeClassifier}};
+        libraries.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("com.example:native-demo:1.0")},
+            {QStringLiteral("downloads"), downloadsObject},
+            {QStringLiteral("natives"), nativesObject},
+        });
+    }
     const QJsonObject assetIndexInfo{
         {QStringLiteral("id"), fixture.assetIndexId},
         {QStringLiteral("url"), server.url(QStringLiteral("/assets/index.json")).toString()},
@@ -75,10 +104,16 @@ inline FakeInstallFixture registerFakeInstall(TestHttpServer &server)
     versionRoot.insert(QStringLiteral("assetIndex"), assetIndexInfo);
     versionRoot.insert(QStringLiteral("downloads"), QJsonObject{{QStringLiteral("client"), clientInfo}});
     versionRoot.insert(QStringLiteral("javaVersion"),
-                       QJsonObject{{QStringLiteral("majorVersion"), 17}, {QStringLiteral("component"), QStringLiteral("test")}});
-    versionRoot.insert(QStringLiteral("libraries"), QJsonArray{library});
-    versionRoot.insert(QStringLiteral("arguments"),
-                       QJsonObject{{QStringLiteral("game"), QJsonArray{}}, {QStringLiteral("jvm"), QJsonArray{}}});
+                       QJsonObject{{QStringLiteral("majorVersion"), legacy ? 8 : 17},
+                                   {QStringLiteral("component"), QStringLiteral("test")}});
+    versionRoot.insert(QStringLiteral("libraries"), libraries);
+    if (legacy) {
+        versionRoot.insert(QStringLiteral("minecraftArguments"),
+                           QStringLiteral("--username ${auth_player_name} --version ${version_name}"));
+    } else {
+        versionRoot.insert(QStringLiteral("arguments"),
+                           QJsonObject{{QStringLiteral("game"), QJsonArray{}}, {QStringLiteral("jvm"), QJsonArray{}}});
+    }
     fixture.versionJson = QJsonDocument(versionRoot).toJson(QJsonDocument::Compact);
 
     const QJsonObject manifestVersion{
@@ -101,6 +136,9 @@ inline FakeInstallFixture registerFakeInstall(TestHttpServer &server)
     server.addFile(QStringLiteral("/assets/index.json"), fixture.assetIndex);
     server.addFile(QStringLiteral("/client.jar"), fixture.clientJar);
     server.addFile(QStringLiteral("/libraries/demo-1.0.jar"), fixture.libraryJar);
+    if (legacy) {
+        server.addFile(QStringLiteral("/libraries/native.jar"), fixture.nativeJar);
+    }
     server.addFile(QStringLiteral("/resources/") + fixture.assetHash1.left(2) + QLatin1Char('/') + fixture.assetHash1,
                    fixture.assetData1);
     server.addFile(QStringLiteral("/resources/") + fixture.assetHash2.left(2) + QLatin1Char('/') + fixture.assetHash2,

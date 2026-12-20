@@ -73,6 +73,8 @@ private slots:
     void mavenCoordinateBuildsRelativePath();
     void resolves1201OnLinux();
     void resolves1182OnLinux();
+    void resolves1710OnLinux();
+    void resolves1122OnLinux();
     void resolves2641OnLinux();
     void resolves12111OnWindows();
     void resolves12111OnMacos();
@@ -153,6 +155,51 @@ void LibrariesTest::resolves1182OnLinux()
     for (const ResolvedArtifact &artifact : libraries.nativeJars) {
         QVERIFY2(!artifact.name.contains(QStringLiteral("natives-windows")), qPrintable(artifact.name));
         QVERIFY2(!artifact.name.contains(QStringLiteral("natives-macos")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-osx")), qPrintable(artifact.name));
+    }
+}
+
+void LibrariesTest::resolves1710OnLinux()
+{
+    const auto version = loadVersion(QStringLiteral("1.7.10.json"));
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+
+    const auto resolved = resolveLibraries(version.value().libraries, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY2(resolved.isOk(), qPrintable(resolved.error()));
+    const ResolvedLibraries &libraries = resolved.value();
+
+    QCOMPARE(libraries.classpath.size(), 29);
+    QCOMPARE(libraries.nativeJars.size(), 2);
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("com.mojang:netty:1.8.8")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("org.lwjgl.lwjgl:lwjgl-platform:2.9.1:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("net.java.jinput:jinput-platform:2.0.5:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("org.lwjgl.lwjgl:lwjgl-platform:2.9.1")) == nullptr);
+    for (const ResolvedArtifact &artifact : libraries.classpath) {
+        QVERIFY2(!artifact.name.contains(QStringLiteral("twitch-platform")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral(":natives-")), qPrintable(artifact.name));
+        QVERIFY(!artifact.url.isEmpty());
+        QVERIFY(!artifact.sha1.isEmpty());
+        QVERIFY(artifact.size > 0);
+    }
+}
+
+void LibrariesTest::resolves1122OnLinux()
+{
+    const auto version = loadVersion(QStringLiteral("1.12.2.json"));
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+
+    const auto resolved = resolveLibraries(version.value().libraries, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY2(resolved.isOk(), qPrintable(resolved.error()));
+    const ResolvedLibraries &libraries = resolved.value();
+
+    QCOMPARE(libraries.classpath.size(), 33);
+    QCOMPARE(libraries.nativeJars.size(), 3);
+    QVERIFY(findArtifact(libraries.classpath, QStringLiteral("org.lwjgl.lwjgl:lwjgl-platform:2.9.4-nightly-20150209")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("org.lwjgl.lwjgl:lwjgl-platform:2.9.4-nightly-20150209:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("net.java.jinput:jinput-platform:2.0.5:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("com.mojang:text2speech:1.10.3:natives-linux")) != nullptr);
+    for (const ResolvedArtifact &artifact : libraries.nativeJars) {
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-windows")), qPrintable(artifact.name));
         QVERIFY2(!artifact.name.contains(QStringLiteral("natives-osx")), qPrintable(artifact.name));
     }
 }

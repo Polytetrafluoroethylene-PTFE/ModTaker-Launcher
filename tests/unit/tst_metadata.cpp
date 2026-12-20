@@ -37,7 +37,10 @@ private slots:
     void parses1182Version();
     void parses12111Version();
     void parses2641Version();
+    void parses1710Version();
+    void parses1122Version();
     void rejectsVersionWithoutArguments();
+    void rejectsInvalidLegacyArguments();
     void rejectsMalformedLibrary();
     void rejectsInvalidJson();
 };
@@ -238,6 +241,69 @@ void MetadataTest::parses2641Version()
     QVERIFY(info.arguments.game.at(20).rules.first().features.contains(QStringLiteral("is_demo_user")));
 }
 
+void MetadataTest::parses1710Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.7.10.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("1.7.10"));
+    QCOMPARE(info.type, QStringLiteral("release"));
+    QCOMPARE(info.mainClass, QStringLiteral("net.minecraft.client.main.Main"));
+    QCOMPARE(info.assets, QStringLiteral("1.7.10"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("1.7.10"));
+    QCOMPARE(info.assetIndex.sha1, QStringLiteral("1863782e33ce7b584fc45b037325a1964e095d3e"));
+    QCOMPARE(info.client.sha1, QStringLiteral("e80d9b3bf5085002218d4be59e668bac718abbc6"));
+    QCOMPARE(info.javaVersion.majorVersion, 8);
+    QCOMPARE(info.javaVersion.component, QStringLiteral("jre-legacy"));
+    QCOMPARE(info.libraries.size(), 33);
+    QVERIFY(info.arguments.jvm.isEmpty());
+    QCOMPARE(info.arguments.game.size(), 1);
+
+    const QStringList expectedGameArgs = {
+        QStringLiteral("--username"), QStringLiteral("${auth_player_name}"),
+        QStringLiteral("--version"), QStringLiteral("${version_name}"),
+        QStringLiteral("--gameDir"), QStringLiteral("${game_directory}"),
+        QStringLiteral("--assetsDir"), QStringLiteral("${assets_root}"),
+        QStringLiteral("--assetIndex"), QStringLiteral("${assets_index_name}"),
+        QStringLiteral("--uuid"), QStringLiteral("${auth_uuid}"),
+        QStringLiteral("--accessToken"), QStringLiteral("${auth_access_token}"),
+        QStringLiteral("--userProperties"), QStringLiteral("${user_properties}"),
+        QStringLiteral("--userType"), QStringLiteral("${user_type}"),
+    };
+    QCOMPARE(info.arguments.game.first().values, expectedGameArgs);
+
+    const auto nativeLibrary = std::find_if(info.libraries.cbegin(), info.libraries.cend(), [](const LibraryInfo &library) {
+        return library.name == QStringLiteral("org.lwjgl.lwjgl:lwjgl-platform:2.9.1");
+    });
+    QVERIFY(nativeLibrary != info.libraries.cend());
+    QVERIFY(!nativeLibrary->artifact.has_value());
+    QVERIFY(nativeLibrary->classifiers.contains(QStringLiteral("natives-linux")));
+}
+
+void MetadataTest::parses1122Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.12.2.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("1.12.2"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("1.12"));
+    QCOMPARE(info.javaVersion.majorVersion, 8);
+    QCOMPARE(info.libraries.size(), 39);
+    QVERIFY(info.arguments.jvm.isEmpty());
+    QCOMPARE(info.arguments.game.size(), 1);
+    const QStringList gameValues = info.arguments.game.first().values;
+    QVERIFY(gameValues.contains(QStringLiteral("--userType")));
+    QVERIFY(gameValues.contains(QStringLiteral("${version_type}")));
+}
+
 void MetadataTest::rejectsVersionWithoutArguments()
 {
     QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
@@ -247,6 +313,32 @@ void MetadataTest::rejectsVersionWithoutArguments()
     const auto version = VersionInfo::fromJson(root);
     QVERIFY(!version.isOk());
     QVERIFY(version.error().contains(QStringLiteral("arguments")));
+
+    QJsonObject legacy = loadVersionObject(QStringLiteral("1.7.10.json"));
+    QVERIFY(!legacy.isEmpty());
+    legacy.remove(QStringLiteral("minecraftArguments"));
+
+    const auto legacyVersion = VersionInfo::fromJson(legacy);
+    QVERIFY(!legacyVersion.isOk());
+    QVERIFY(legacyVersion.error().contains(QStringLiteral("minecraftArguments")));
+}
+
+void MetadataTest::rejectsInvalidLegacyArguments()
+{
+    QJsonObject root = loadVersionObject(QStringLiteral("1.7.10.json"));
+    QVERIFY(!root.isEmpty());
+
+    QJsonObject empty = root;
+    empty.insert(QStringLiteral("minecraftArguments"), QStringLiteral("   "));
+    const auto emptyResult = VersionInfo::fromJson(empty);
+    QVERIFY(!emptyResult.isOk());
+    QVERIFY(emptyResult.error().contains(QStringLiteral("minecraftArguments")));
+
+    QJsonObject notString = root;
+    notString.insert(QStringLiteral("minecraftArguments"), QJsonArray{});
+    const auto typeResult = VersionInfo::fromJson(notString);
+    QVERIFY(!typeResult.isOk());
+    QVERIFY(typeResult.error().contains(QStringLiteral("minecraftArguments")));
 }
 
 void MetadataTest::rejectsMalformedLibrary()

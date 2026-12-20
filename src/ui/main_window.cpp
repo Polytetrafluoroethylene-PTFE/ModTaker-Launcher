@@ -347,10 +347,12 @@ void MainWindow::populateInstallVersions()
         : m_installVersionCombo->currentText();
     m_installVersionCombo->blockSignals(true);
     m_installVersionCombo->clear();
-    // The version parser supports the 1.13+ arguments format, including the 26.x scheme.
-    static const QRegularExpression modernRelease(QStringLiteral("^(1\\.(1[3-9]|[2-9][0-9])|2[6-9]|[3-9][0-9])(\\.|$)"));
+    // Supports minecraftArguments from 1.7.10 and the 1.13+ arguments format, including 26.x.
+    static const QRegularExpression supportedRelease(QStringLiteral(
+        "^(?:1\\.(?:7\\.10|(?:8|9|1[0-2])(?:\\.\\d+)?|(?:1[3-9]|[2-9][0-9])(?:\\.\\d+)*)"
+        "|(?:2[6-9]|[3-9][0-9])(?:\\.\\d+)*)$"));
     for (const VersionEntry &entry : m_installer->manifest().versions) {
-        if (entry.type == QStringLiteral("release") && modernRelease.match(entry.id).hasMatch()) {
+        if (entry.type == QStringLiteral("release") && supportedRelease.match(entry.id).hasMatch()) {
             m_installVersionCombo->addItem(entry.id);
         }
     }
@@ -360,7 +362,7 @@ void MainWindow::populateInstallVersions()
     }
     m_installVersionCombo->blockSignals(false);
     if (m_installVersionCombo->count() == 0) {
-        m_statusLabel->setText(QStringLiteral("No se encontraron versiones modernas compatibles en el manifest."));
+        m_statusLabel->setText(QStringLiteral("No se encontraron versiones compatibles en el manifest."));
     }
     updateControls();
 }

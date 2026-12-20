@@ -117,6 +117,20 @@ Result<LaunchCommand> buildLaunchCommand(const VersionInfo &version,
     if (!jvmArgs) {
         return Result<LaunchCommand>::failure(jvmArgs.error());
     }
+    QStringList effectiveJvmArgs = jvmArgs.value();
+    if (effectiveJvmArgs.isEmpty()) {
+        static const QList<ArgumentEntry> legacyJvmArgs{
+            ArgumentEntry{{}, QStringList{QStringLiteral("-Djava.library.path=${natives_directory}")}},
+            ArgumentEntry{{}, QStringList{QStringLiteral("-Dminecraft.launcher.brand=${launcher_name}")}},
+            ArgumentEntry{{}, QStringList{QStringLiteral("-Dminecraft.launcher.version=${launcher_version}")}},
+            ArgumentEntry{{}, QStringList{QStringLiteral("-cp"), QStringLiteral("${classpath}")}},
+        };
+        auto fallback = evaluateArguments(legacyJvmArgs, launchEnvironment, variables, QStringLiteral("jvm argument"));
+        if (!fallback) {
+            return Result<LaunchCommand>::failure(fallback.error());
+        }
+        effectiveJvmArgs = fallback.value();
+    }
     auto gameArgs = evaluateArguments(version.arguments.game, launchEnvironment, variables, QStringLiteral("game argument"));
     if (!gameArgs) {
         return Result<LaunchCommand>::failure(gameArgs.error());
@@ -127,7 +141,7 @@ Result<LaunchCommand> buildLaunchCommand(const VersionInfo &version,
     command.workingDirectory = paths.gameDirectory;
 
     command.arguments.append(options.extraJvmArgs);
-    command.arguments.append(jvmArgs.value());
+    command.arguments.append(effectiveJvmArgs);
     command.arguments.append(version.mainClass);
     command.arguments.append(gameArgs.value());
     command.arguments.append(options.extraGameArgs);

@@ -69,6 +69,23 @@ QString sha1Of(const QByteArray &data)
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
 }
 
+QByteArray incompressibleBytes(qsizetype size)
+{
+    QByteArray data;
+    data.resize(size);
+    quint32 state = 0x12345678u;
+    for (char &byte : data) {
+        state = state * 1664525u + 1013904223u;
+        byte = static_cast<char>(state >> 24);
+    }
+    return data;
+}
+
+QStringList tempNativeFiles(const QString &nativesDirectory)
+{
+    return QDir(nativesDirectory).entryList({QStringLiteral(".modtaker-native-*")}, QDir::Files);
+}
+
 Result<bool> extractArchive(const QString &root, const QByteArray &archive)
 {
     const LaunchPaths paths = pathsFor(root);
@@ -86,6 +103,8 @@ class NativeExtractorTest : public QObject
 
 private slots:
     void extractsStoredAndDeflatedEntries();
+    void streamsLargeStoredAndDeflatedEntries();
+    void rejectsCorruptDeflatedEntryWithoutLeftovers();
     void skipsMetaInfAndDirectories();
     void rejectsUnsafeAndCorruptArchives();
     void missingJarFails();
@@ -119,6 +138,68 @@ void NativeExtractorTest::extractsStoredAndDeflatedEntries()
     QVERIFY(QFileInfo(storedPath).isSymLink());
     QVERIFY(QFileInfo(storedPath).canonicalFilePath().startsWith(
         QFileInfo(paths.storeDirectory).canonicalFilePath() + QLatin1Char('/')));
+}
+
+void NativeExtractorTest::streamsLargeStoredAndDeflatedEntries()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    const QByteArray storedData = incompressibleBytes(200 * 1024);
+    const QByteArray deflatedData = incompressibleBytes(300 * 1024);
+    const QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("linux/x64/libbig-stored.so"), storedData, false},
+        {QByteArrayLiteral("linux/x64/libbig-deflated.so"), deflatedData, true},
+    });
+
+    const auto result = extractArchive(temp.path(), archive);
+    QVERIFY2(result.isOk(), qPrintable(result.error()));
+
+    const LaunchPaths paths = pathsFor(temp.path());
+    const QDir natives(paths.nativesDirectory);
+    const QString storedPath = natives.filePath(QStringLiteral("linux/x64/libbig-stored.so"));
+    const QString deflatedPath = natives.filePath(QStringLiteral("linux/x64/libbig-deflated.so"));
+    QCOMPARE(readBytes(storedPath), storedData);
+    QCOMPARE(readBytes(deflatedPath), deflatedData);
+    QVERIFY(QFileInfo(storedPath).isSymLink());
+    QVERIFY(QFileInfo(deflatedPath).isSymLink());
+    QCOMPARE(QFileInfo(storedPath).canonicalFilePath(),
+             QFileInfo(QDir(paths.storeDirectory).filePath(
+                 sha1Of(storedData).left(2) + QLatin1Char('/') + sha1Of(storedData))).canonicalFilePath());
+    QCOMPARE(QFileInfo(deflatedPath).canonicalFilePath(),
+             QFileInfo(QDir(paths.storeDirectory).filePath(
+                 sha1Of(deflatedData).left(2) + QLatin1Char('/') + sha1Of(deflatedData))).canonicalFilePath());
+    QVERIFY(tempNativeFiles(paths.nativesDirectory).isEmpty());
+
+    int storedFiles = 0;
+    QDirIterator it(paths.storeDirectory, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        ++storedFiles;
+    }
+    QCOMPARE(storedFiles, 2);
+}
+
+void NativeExtractorTest::rejectsCorruptDeflatedEntryWithoutLeftovers()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray payload = incompressibleBytes(200 * 1024);
+    QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("libcorrupt.so"), payload, true},
+    });
+    const qsizetype payloadStart = archive.indexOf(QByteArrayLiteral("libcorrupt.so"))
+        + QByteArrayLiteral("libcorrupt.so").size();
+    QVERIFY(payloadStart > 0);
+    archive[payloadStart + 100] = static_cast<char>(archive[payloadStart + 100] ^ 0xFF);
+
+    const auto result = extractArchive(temp.path(), archive);
+    QVERIFY(!result.isOk());
+    const LaunchPaths paths = pathsFor(temp.path());
+    QVERIFY(!QFileInfo::exists(QDir(paths.nativesDirectory).filePath(QStringLiteral("libcorrupt.so"))));
+    QVERIFY(tempNativeFiles(paths.nativesDirectory).isEmpty());
+    QVERIFY(!QFileInfo::exists(QDir(paths.storeDirectory).filePath(
+        sha1Of(payload).left(2) + QLatin1Char('/') + sha1Of(payload))));
 }
 
 void NativeExtractorTest::skipsMetaInfAndDirectories()

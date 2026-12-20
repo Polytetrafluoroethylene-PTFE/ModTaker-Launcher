@@ -7,13 +7,36 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QNetworkRequest>
 #include <QSet>
 #include <QTimer>
 
+#include <functional>
+#include <utility>
+
 namespace modtaker {
 
 namespace {
+
+class FunctionRunnable : public QRunnable
+{
+public:
+    explicit FunctionRunnable(std::function<void()> work)
+        : m_work(std::move(work))
+    {
+    }
+
+    void run() override { m_work(); }
+
+private:
+    std::function<void()> m_work;
+};
+
+void runInPool(QThreadPool &pool, std::function<void()> work)
+{
+    pool.start(new FunctionRunnable(std::move(work)));
+}
 
 bool computeSha1(const QString &path, QString *output)
 {
@@ -44,7 +67,6 @@ bool fileIsValid(const QString &path, const QString &sha1, qint64 size)
         return false;
     }
 
-    // shortcut: hashing runs on the UI thread, move it to a worker if installs start to feel slow.
     QString actualSha1;
     if (!computeSha1(path, &actualSha1)) {
         return false;
@@ -66,6 +88,8 @@ DownloadQueue::DownloadQueue(QObject *parent)
 
 DownloadQueue::~DownloadQueue()
 {
+    // Let workers finish while this object is alive; queued callbacks are dropped on destruction.
+    m_pool.waitForDone();
     cleanupActive();
 }
 
@@ -76,16 +100,7 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
         return false;
     }
 
-    m_pending.clear();
-    m_nextIndex = 0;
-    m_activeCount = 0;
-    m_completedBytes = 0;
-    m_totalBytes = 0;
-    m_failed = false;
-    m_errorString.clear();
-    m_maxConcurrent = qMax(1, maxConcurrent);
     QSet<QString> seenDestinations;
-
     for (const DownloadItem &item : items) {
         if (!item.url.isValid() || item.url.isEmpty()) {
             m_errorString = QStringLiteral("Invalid download URL");
@@ -105,36 +120,63 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
             m_errorString = QStringLiteral("Expected SHA1 is missing for %1").arg(item.url.toString());
             return false;
         }
-
-        if (item.size >= 0) {
-            m_totalBytes += item.size;
-        }
-        if (fileIsValid(item.destinationPath, item.sha1, item.size)) {
-            const qint64 existingSize = QFileInfo(item.destinationPath).size();
-            m_completedBytes += existingSize;
-            if (item.size < 0) {
-                m_totalBytes += existingSize;
-            }
-            continue;
-        }
-        m_pending.append(item);
     }
 
+    m_pending.clear();
+    m_nextIndex = 0;
+    m_activeCount = 0;
+    m_completedBytes = 0;
+    m_totalBytes = 0;
+    m_failed = false;
+    m_errorString.clear();
+    m_maxConcurrent = qMax(1, maxConcurrent);
+    ++m_generation;
+    const quint64 generation = m_generation;
     m_running = true;
     m_network.clearAccessCache();
-    emit progress(m_completedBytes, m_totalBytes);
 
-    if (m_pending.isEmpty()) {
-        QTimer::singleShot(0, this, [this]() {
-            if (m_running && !m_failed) {
-                m_running = false;
-                emit finished();
+    runInPool(m_pool, [this, generation, items]() {
+        QList<bool> valid;
+        valid.reserve(items.size());
+        for (const DownloadItem &item : items) {
+            valid.append(fileIsValid(item.destinationPath, item.sha1, item.size));
+        }
+
+        QMetaObject::invokeMethod(this, [this, generation, items, valid]() {
+            if (!m_running || m_failed || m_generation != generation) {
+                return;
             }
-        });
-        return true;
-    }
+            for (qsizetype i = 0; i < items.size(); ++i) {
+                const DownloadItem &item = items.at(i);
+                if (item.size >= 0) {
+                    m_totalBytes += item.size;
+                }
+                if (valid.at(i)) {
+                    const qint64 existingSize = QFileInfo(item.destinationPath).size();
+                    m_completedBytes += existingSize;
+                    if (item.size < 0) {
+                        m_totalBytes += existingSize;
+                    }
+                } else {
+                    m_pending.append(item);
+                }
+            }
 
-    startNext();
+            emit progress(m_completedBytes, m_totalBytes);
+
+            if (m_pending.isEmpty()) {
+                QTimer::singleShot(0, this, [this, generation]() {
+                    if (m_running && !m_failed && m_generation == generation) {
+                        m_running = false;
+                        emit finished();
+                    }
+                });
+                return;
+            }
+
+            startNext();
+        }, Qt::QueuedConnection);
+    });
     return true;
 }
 
@@ -143,6 +185,7 @@ void DownloadQueue::cancel()
     if (!m_running) {
         return;
     }
+    ++m_generation;
     cleanupActive();
     m_pending.clear();
     m_nextIndex = 0;
@@ -163,7 +206,7 @@ void DownloadQueue::startNext()
         }
     }
 
-    if (m_activeCount == 0 && m_nextIndex >= m_pending.size() && m_running) {
+    if (m_activeCount == 0 && m_nextIndex >= m_pending.size() && m_verifyingParts.isEmpty() && m_running) {
         m_running = false;
         emit finished();
     }
@@ -272,27 +315,38 @@ void DownloadQueue::handleReplyFinished(QNetworkReply *reply)
         return;
     }
 
-    QString actualSha1;
-    if (!computeSha1(partPath, &actualSha1)
-        || actualSha1.compare(active.item.sha1, Qt::CaseInsensitive) != 0) {
-        QFile::remove(partPath);
-        fail(QStringLiteral("SHA1 mismatch for %1: expected %2, got %3")
-                 .arg(active.item.url.toString(), active.item.sha1, actualSha1));
-        return;
-    }
+    const quint64 generation = m_generation;
+    m_verifyingParts.append(partPath);
+    runInPool(m_pool, [this, generation, active, partPath]() {
+        QString actualSha1;
+        const bool hashed = computeSha1(partPath, &actualSha1);
 
-    if (QFileInfo::exists(active.item.destinationPath) && !QFile::remove(active.item.destinationPath)) {
-        QFile::remove(partPath);
-        fail(QStringLiteral("Cannot replace %1").arg(active.item.destinationPath));
-        return;
-    }
-    if (!QFile::rename(partPath, active.item.destinationPath)) {
-        QFile::remove(partPath);
-        fail(QStringLiteral("Cannot move %1 to %2").arg(partPath, active.item.destinationPath));
-        return;
-    }
+        QMetaObject::invokeMethod(this, [this, generation, active, partPath, hashed, actualSha1]() {
+            if (!m_running || m_failed || m_generation != generation) {
+                return;
+            }
+            m_verifyingParts.removeAll(partPath);
+            if (!hashed || actualSha1.compare(active.item.sha1, Qt::CaseInsensitive) != 0) {
+                QFile::remove(partPath);
+                fail(QStringLiteral("SHA1 mismatch for %1: expected %2, got %3")
+                         .arg(active.item.url.toString(), active.item.sha1, actualSha1));
+                return;
+            }
 
-    startNext();
+            if (QFileInfo::exists(active.item.destinationPath) && !QFile::remove(active.item.destinationPath)) {
+                QFile::remove(partPath);
+                fail(QStringLiteral("Cannot replace %1").arg(active.item.destinationPath));
+                return;
+            }
+            if (!QFile::rename(partPath, active.item.destinationPath)) {
+                QFile::remove(partPath);
+                fail(QStringLiteral("Cannot move %1 to %2").arg(partPath, active.item.destinationPath));
+                return;
+            }
+
+            startNext();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void DownloadQueue::fail(const QString &message)
@@ -300,6 +354,7 @@ void DownloadQueue::fail(const QString &message)
     if (m_failed) {
         return;
     }
+    ++m_generation;
     m_failed = true;
     m_errorString = message;
     cleanupActive();
@@ -325,6 +380,10 @@ void DownloadQueue::cleanupActive()
         reply->deleteLater();
     }
     m_activeDownloads.clear();
+    for (const QString &partPath : std::as_const(m_verifyingParts)) {
+        QFile::remove(partPath);
+    }
+    m_verifyingParts.clear();
 }
 
 } // namespace modtaker

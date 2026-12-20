@@ -9,6 +9,8 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
+#include <QStringList>
+#include <QThreadPool>
 #include <QUrl>
 
 class QFile;
@@ -57,8 +59,11 @@ private:
     void cleanupActive();
 
     QNetworkAccessManager m_network;
+    QThreadPool m_pool;
     QList<DownloadItem> m_pending;
     QHash<QNetworkReply *, ActiveDownload> m_activeDownloads;
+    QStringList m_verifyingParts;
+    quint64 m_generation = 0;
     qsizetype m_nextIndex = 0;
     int m_activeCount = 0;
     int m_maxConcurrent = 4;

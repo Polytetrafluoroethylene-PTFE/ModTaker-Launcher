@@ -63,6 +63,7 @@ private slots:
     void cancelStopsDownloadCleansPartialAndAllowsReuse();
     void rejectsInvalidStart();
     void rejectsDuplicateDestinations();
+    void cancelDuringVerificationStopsCleanly();
 };
 
 void DownloadQueueTest::downloadsAndSkipsValidFiles()
@@ -259,6 +260,45 @@ void DownloadQueueTest::rejectsDuplicateDestinations()
     QCOMPARE(server.totalRequests(), 0);
     QVERIFY(finishedSpy.isEmpty());
     QVERIFY(failedSpy.isEmpty());
+}
+
+void DownloadQueueTest::cancelDuringVerificationStopsCleanly()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QByteArray fastData = QByteArrayLiteral("fast-content");
+    server.addFile(QStringLiteral("/fast.bin"), fastData);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const QString existingPath = root.filePath(QStringLiteral("existing.bin"));
+    writeAll(existingPath, QByteArray(16 * 1024 * 1024, 'x'));
+    const QString fastPath = root.filePath(QStringLiteral("fast.bin"));
+
+    DownloadQueue queue;
+    QSignalSpy finishedSpy(&queue, &DownloadQueue::finished);
+    QSignalSpy failedSpy(&queue, &DownloadQueue::failed);
+
+    DownloadItem existing;
+    existing.url = server.url(QStringLiteral("/existing.bin"));
+    existing.destinationPath = existingPath;
+    existing.sha1 = QStringLiteral("0000000000000000000000000000000000000000");
+    existing.size = QFileInfo(existingPath).size();
+
+    QVERIFY(queue.start({existing}));
+    QVERIFY(queue.isRunning());
+    queue.cancel();
+    QVERIFY(!queue.isRunning());
+    QTest::qWait(200);
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(QFileInfo(existingPath).size(), qint64(16 * 1024 * 1024));
+
+    QVERIFY(queue.start({makeItem(server, QStringLiteral("/fast.bin"), fastData, fastPath)}));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1, 5000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(readAll(fastPath), fastData);
 }
 
 QTEST_GUILESS_MAIN(DownloadQueueTest)

@@ -38,11 +38,12 @@ QByteArray readBytes(const QString &path)
     return file.readAll();
 }
 
-ResolvedLibraries librariesWithNative()
+ResolvedLibraries librariesWithNative(const QString &sha1 = QString())
 {
     ResolvedArtifact native;
     native.name = QStringLiteral("com.example:native:1.0:natives-linux");
     native.relativePath = kNativeRelativePath;
+    native.sha1 = sha1;
     ResolvedLibraries libraries;
     libraries.nativeJars.append(native);
     return libraries;
@@ -80,6 +81,9 @@ private slots:
     void skipsMetaInfAndDirectories();
     void rejectsUnsafeAndCorruptArchives();
     void missingJarFails();
+    void skipsExtractionWhenMarkerMatches();
+    void reextractsWhenMarkerIsStale();
+    void reextractsWhenExtractedFileIsDeleted();
 };
 
 void NativeExtractorTest::extractsStoredAndDeflatedEntries()
@@ -175,6 +179,69 @@ void NativeExtractorTest::missingJarFails()
     ResolvedLibraries empty;
     const auto noop = extractNativeLibraries(empty, pathsFor(temp.path()));
     QVERIFY(noop.isOk());
+}
+
+void NativeExtractorTest::skipsExtractionWhenMarkerMatches()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), QByteArrayLiteral("first"), false},
+    });
+    const auto first = extractArchive(temp.path(), archive);
+    QVERIFY2(first.isOk(), qPrintable(first.error()));
+
+    const LaunchPaths paths = pathsFor(temp.path());
+    const QString nativePath = QDir(paths.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    QCOMPARE(readBytes(nativePath), QByteArrayLiteral("first"));
+
+    // Without the jar a re-extraction would fail; a matching marker must skip it.
+    QVERIFY(QFile::remove(QDir(paths.librariesDirectory).filePath(kNativeRelativePath)));
+    const auto second = extractNativeLibraries(librariesWithNative(), paths);
+    QVERIFY2(second.isOk(), qPrintable(second.error()));
+    QCOMPARE(readBytes(nativePath), QByteArrayLiteral("first"));
+}
+
+void NativeExtractorTest::reextractsWhenMarkerIsStale()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray archiveOne = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), QByteArrayLiteral("one"), false},
+    });
+    const auto first = extractArchive(temp.path(), archiveOne);
+    QVERIFY2(first.isOk(), qPrintable(first.error()));
+
+    const LaunchPaths paths = pathsFor(temp.path());
+    const QString nativePath = QDir(paths.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    QCOMPARE(readBytes(nativePath), QByteArrayLiteral("one"));
+
+    const QByteArray archiveTwo = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), QByteArrayLiteral("two"), false},
+    });
+    QVERIFY(writeBytes(QDir(paths.librariesDirectory).filePath(kNativeRelativePath), archiveTwo));
+    const auto second = extractNativeLibraries(librariesWithNative(QStringLiteral("new-sha1")), paths);
+    QVERIFY2(second.isOk(), qPrintable(second.error()));
+    QCOMPARE(readBytes(nativePath), QByteArrayLiteral("two"));
+}
+
+void NativeExtractorTest::reextractsWhenExtractedFileIsDeleted()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray archive = makeZipArchive({
+        {QByteArrayLiteral("libdemo.so"), QByteArrayLiteral("payload"), false},
+    });
+    const auto first = extractArchive(temp.path(), archive);
+    QVERIFY2(first.isOk(), qPrintable(first.error()));
+
+    const LaunchPaths paths = pathsFor(temp.path());
+    const QString nativePath = QDir(paths.nativesDirectory).filePath(QStringLiteral("libdemo.so"));
+    QVERIFY(QFile::remove(nativePath));
+
+    const auto second = extractNativeLibraries(librariesWithNative(), paths);
+    QVERIFY2(second.isOk(), qPrintable(second.error()));
+    QCOMPARE(readBytes(nativePath), QByteArrayLiteral("payload"));
 }
 
 QTEST_GUILESS_MAIN(NativeExtractorTest)

@@ -6,6 +6,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 
 #include <zlib.h>
@@ -208,7 +211,7 @@ Result<QByteArray> readEntryData(const QByteArray &data, const ZipEntry &entry)
     return Result<QByteArray>::success(output);
 }
 
-Result<bool> extractJar(const QString &jarPath, const QString &nativesDirectory)
+Result<bool> extractJar(const QString &jarPath, const QString &nativesDirectory, QStringList *extractedFiles)
 {
     QFile jar(jarPath);
     if (!jar.open(QIODevice::ReadOnly)) {
@@ -242,8 +245,78 @@ Result<bool> extractJar(const QString &jarPath, const QString &nativesDirectory)
         if (!file.commit()) {
             return Result<bool>::failure(QStringLiteral("Cannot save %1: %2").arg(destination, file.errorString()));
         }
+        if (!extractedFiles->contains(entry.path)) {
+            extractedFiles->append(entry.path);
+        }
     }
     return Result<bool>::success(true);
+}
+
+QString markerPath(const QString &nativesDirectory)
+{
+    return QDir(nativesDirectory).filePath(QStringLiteral(".modtaker-natives"));
+}
+
+bool nativesMarkerMatches(const ResolvedLibraries &libraries, const QString &nativesDirectory)
+{
+    QFile file(markerPath(nativesDirectory));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject()) {
+        return false;
+    }
+    const QJsonObject root = document.object();
+    const QJsonArray jars = root.value(QStringLiteral("jars")).toArray();
+    if (jars.size() != libraries.nativeJars.size()) {
+        return false;
+    }
+    for (qsizetype i = 0; i < libraries.nativeJars.size(); ++i) {
+        const ResolvedArtifact &native = libraries.nativeJars.at(i);
+        const QJsonObject jar = jars.at(i).toObject();
+        if (jar.value(QStringLiteral("sha1")).toString() != native.sha1
+            || jar.value(QStringLiteral("path")).toString() != native.relativePath) {
+            return false;
+        }
+    }
+
+    const QJsonValue filesValue = root.value(QStringLiteral("files"));
+    if (!filesValue.isArray() || filesValue.toArray().isEmpty()) {
+        return false;
+    }
+    const QJsonArray files = filesValue.toArray();
+    for (const QJsonValue &value : files) {
+        const QString path = value.toString();
+        const auto safePath = validateEntryPath(path);
+        if (!safePath || !QFileInfo(QDir(nativesDirectory).filePath(path)).isFile()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void writeNativesMarker(const ResolvedLibraries &libraries, const QString &nativesDirectory,
+                        const QStringList &extractedFiles)
+{
+    QJsonArray jars;
+    for (const ResolvedArtifact &native : libraries.nativeJars) {
+        jars.append(QJsonObject{{QStringLiteral("sha1"), native.sha1},
+                                {QStringLiteral("path"), native.relativePath}});
+    }
+    QJsonArray files;
+    for (const QString &path : extractedFiles) {
+        files.append(path);
+    }
+    // The marker is only an optimization, so write failures can be ignored.
+    QSaveFile marker(markerPath(nativesDirectory));
+    if (!marker.open(QIODevice::WriteOnly)) {
+        return;
+    }
+    marker.write(QJsonDocument(QJsonObject{{QStringLiteral("jars"), jars},
+                                           {QStringLiteral("files"), files}})
+                     .toJson(QJsonDocument::Compact));
+    marker.commit();
 }
 
 } // namespace
@@ -256,15 +329,20 @@ Result<bool> extractNativeLibraries(const ResolvedLibraries &libraries, const La
     if (!QDir().mkpath(paths.nativesDirectory)) {
         return Result<bool>::failure(QStringLiteral("Cannot create natives directory %1").arg(paths.nativesDirectory));
     }
+    if (nativesMarkerMatches(libraries, paths.nativesDirectory)) {
+        return Result<bool>::success(true);
+    }
 
     const QDir librariesDirectory(paths.librariesDirectory);
-    // shortcut: natives are re-extracted on every launch; skip when the files already match if launch delay matters.
+    QStringList extractedFiles;
     for (const ResolvedArtifact &native : libraries.nativeJars) {
-        auto result = extractJar(librariesDirectory.filePath(native.relativePath), paths.nativesDirectory);
+        auto result = extractJar(librariesDirectory.filePath(native.relativePath), paths.nativesDirectory,
+                                 &extractedFiles);
         if (!result) {
             return Result<bool>::failure(QStringLiteral("%1: %2").arg(native.name, result.error()));
         }
     }
+    writeNativesMarker(libraries, paths.nativesDirectory, extractedFiles);
     return Result<bool>::success(true);
 }
 

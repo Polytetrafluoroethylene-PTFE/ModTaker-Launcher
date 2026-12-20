@@ -72,6 +72,7 @@ class LibrariesTest : public QObject
 private slots:
     void mavenCoordinateBuildsRelativePath();
     void resolves1201OnLinux();
+    void resolves1182OnLinux();
     void resolves2641OnLinux();
     void resolves12111OnWindows();
     void resolves12111OnMacos();
@@ -127,6 +128,32 @@ void LibrariesTest::resolves1201OnLinux()
         QVERIFY(!artifact.url.isEmpty());
         QVERIFY(!artifact.sha1.isEmpty());
         QVERIFY(artifact.size > 0);
+    }
+}
+
+void LibrariesTest::resolves1182OnLinux()
+{
+    const auto version = loadVersion(QStringLiteral("1.18.2.json"));
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+
+    const auto resolved = resolveLibraries(version.value().libraries, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY2(resolved.isOk(), qPrintable(resolved.error()));
+    const ResolvedLibraries &libraries = resolved.value();
+
+    QCOMPARE(libraries.classpath.size(), 44);
+    QCOMPARE(libraries.nativeJars.size(), 8);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("org.lwjgl:lwjgl:3.2.2:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("com.mojang:text2speech:1.12.4:natives-linux")) != nullptr);
+    QVERIFY(findArtifact(libraries.nativeJars, QStringLiteral("org.lwjgl:lwjgl-tinyfd:3.2.2:natives-linux")) != nullptr);
+
+    for (const ResolvedArtifact &artifact : libraries.classpath) {
+        QVERIFY2(!artifact.name.contains(QStringLiteral(":natives-")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral("java-objc-bridge")), qPrintable(artifact.name));
+    }
+    for (const ResolvedArtifact &artifact : libraries.nativeJars) {
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-windows")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-macos")), qPrintable(artifact.name));
+        QVERIFY2(!artifact.name.contains(QStringLiteral("natives-osx")), qPrintable(artifact.name));
     }
 }
 

@@ -24,6 +24,7 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 - Errores esperables mediante `Result<T>` (`src/core/common/result.hpp`), sin excepciones.
 - `Environment` es inyectable en las reglas; en producción se usa `Environment::current()`.
 - `LibraryResolver` separa classpath y `nativeJars` (las nativas modernas van al classpath).
+- `extractNativeLibraries` extrae `nativeJars` a `natives/<id>` con zlib, ignora `META-INF/` y rechaza rutas inseguras (zip-slip).
 - `CommandBuilder` es una función pura: los placeholders desconocidos y features no implementadas son error.
 - `GameProcess` usa `QProcess` sin shell y emite `started`, `outputReceived`, `finished` y `failed`.
 - Descargas: comprobar tamaño + SHA1, escribir a `.part`, verificar y renombrar; borrar `.part` al fallar o cancelar. URLs base configurables vía `InstallOptions` para tests.
@@ -36,7 +37,7 @@ QT_QPA_PLATFORM=offscreen timeout 2s ./build/bin/ModTakerLauncher   # smoke test
 ## Alcance y prioridades
 
 - Prioridad Linux; Windows solo básico y macOS ignorado.
-- Vanilla moderno (1.13+ y 26.x; fixtures 1.20.1, 1.21.11 y 26.4.1), perfil offline, Java del sistema.
+- Vanilla moderno (1.13+ y 26.x; fixtures 1.18.2, 1.20.1, 1.21.11 y 26.4.1), perfil offline, Java del sistema.
 - No añadir sin que se pida: auth Microsoft, loaders/mods, auto-descarga de Java, assets legacy ni reanudación de descargas canceladas.
 
 ## Directorios que no se tocan

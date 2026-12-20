@@ -196,7 +196,10 @@ QStringList defaultJavaCandidateHomes()
     appendSubdirectories(homes, QStringLiteral("/usr/lib/jvm"));
     const QDir home = QDir::home();
     appendSubdirectories(homes, home.filePath(QStringLiteral(".jdks")));
+    appendSubdirectories(homes, home.filePath(QStringLiteral(".gradle/jdks")));
     appendSubdirectories(homes, home.filePath(QStringLiteral(".sdkman/candidates/java")));
+    appendSubdirectories(homes, QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                                   + QStringLiteral("/PrismLauncher/java"));
 #endif
 
     return homes;

@@ -27,6 +27,7 @@
 #include "meta/rule.hpp"
 #include "meta/version_info.hpp"
 #include "ui/main_window.hpp"
+#include "zip_builder.hpp"
 
 using namespace modtaker;
 
@@ -118,6 +119,7 @@ private slots:
     void cancelsInstallation();
     void persistsSettings();
     void filtersInstallVersions();
+    void extractsLegacyNativesBeforeLaunch();
 };
 
 void MainWindowTest::launchesInstalledVersionWithFakeJava()
@@ -390,6 +392,93 @@ void MainWindowTest::filtersInstallVersions()
     QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 2, 5000);
     QCOMPARE(installVersionCombo->itemText(0), QStringLiteral("26.4.1"));
     QCOMPARE(installVersionCombo->itemText(1), QStringLiteral("1.21.11"));
+}
+
+void MainWindowTest::extractsLegacyNativesBeforeLaunch()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+    const Environment environment = Environment::current();
+    const QString classifier = QStringLiteral("natives-") + environment.osName;
+    const QString relativeJar =
+        QStringLiteral("com/example/native-demo/1.0/native-demo-1.0-") + classifier + QStringLiteral(".jar");
+    const QByteArray nativeBytes = QByteArrayLiteral("native-bytes");
+    const QByteArray archive = makeZipArchive({{QByteArrayLiteral("libdemo.so"), nativeBytes, true}});
+    const QString jarPath = root.filePath(QStringLiteral("libraries/") + relativeJar);
+    QVERIFY(QDir().mkpath(QFileInfo(jarPath).absolutePath()));
+    QFile jarFile(jarPath);
+    QVERIFY(jarFile.open(QIODevice::WriteOnly));
+    QCOMPARE(jarFile.write(archive), archive.size());
+    jarFile.close();
+
+    touchFile(root.filePath(QStringLiteral("versions/legacy/legacy.jar")));
+    touchFile(root.filePath(QStringLiteral("assets/indexes/test-assets.json")));
+    const QString zeroSha = QString(40, QLatin1Char('0'));
+    const QJsonObject versionRoot{
+        {QStringLiteral("id"), QStringLiteral("legacy")},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), QStringLiteral("com.example.Main")},
+        {QStringLiteral("assets"), QStringLiteral("test-assets")},
+        {QStringLiteral("assetIndex"), QJsonObject{{QStringLiteral("id"), QStringLiteral("test-assets")},
+                                                   {QStringLiteral("url"), QStringLiteral("http://example.invalid/index.json")},
+                                                   {QStringLiteral("sha1"), zeroSha},
+                                                   {QStringLiteral("size"), 1}}},
+        {QStringLiteral("downloads"), QJsonObject{{QStringLiteral("client"),
+                                                   QJsonObject{{QStringLiteral("url"), QStringLiteral("http://example.invalid/client.jar")},
+                                                               {QStringLiteral("sha1"), zeroSha},
+                                                               {QStringLiteral("size"), 1}}}}},
+        {QStringLiteral("javaVersion"), QJsonObject{{QStringLiteral("majorVersion"), 17},
+                                                    {QStringLiteral("component"), QStringLiteral("test")}}},
+        {QStringLiteral("libraries"), QJsonArray{
+            QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("com.example:native-demo:1.0")},
+                {QStringLiteral("downloads"), QJsonObject{
+                    {QStringLiteral("classifiers"), QJsonObject{
+                        {classifier, QJsonObject{
+                            {QStringLiteral("path"), relativeJar},
+                            {QStringLiteral("url"), QStringLiteral("http://example.invalid/native.jar")},
+                            {QStringLiteral("sha1"), zeroSha},
+                            {QStringLiteral("size"), archive.size()},
+                        }},
+                    }},
+                }},
+                {QStringLiteral("natives"), QJsonObject{{environment.osName, classifier}}},
+            },
+        }},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("game"), QJsonArray{}},
+                                                  {QStringLiteral("jvm"), QJsonArray{}}}},
+    };
+    QFile versionFile(root.filePath(QStringLiteral("versions/legacy/legacy.json")));
+    QVERIFY(versionFile.open(QIODevice::WriteOnly));
+    versionFile.write(QJsonDocument(versionRoot).toJson(QJsonDocument::Compact));
+    versionFile.close();
+
+    const QString fakeJava = writeFakeJava(temp.path());
+    QVERIFY(!fakeJava.isEmpty());
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const QString settingsPath = root.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, optionsWithMinimalManifest(server), settingsPath);
+    auto *gameDirEdit = window.findChild<QLineEdit *>(QStringLiteral("gameDirEdit"));
+    auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
+    auto *nickEdit = window.findChild<QLineEdit *>(QStringLiteral("nickEdit"));
+    auto *javaEdit = window.findChild<QLineEdit *>(QStringLiteral("javaEdit"));
+    auto *playButton = window.findChild<QPushButton *>(QStringLiteral("playButton"));
+    auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
+    QVERIFY(gameDirEdit && versionCombo && nickEdit && javaEdit && playButton && logView);
+
+    gameDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(gameDirEdit, "editingFinished", Qt::DirectConnection);
+    QCOMPARE(versionCombo->currentText(), QStringLiteral("legacy"));
+    nickEdit->setText(QStringLiteral("TestPlayer"));
+    javaEdit->setText(fakeJava);
+    playButton->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(logView->toPlainText().contains(QStringLiteral("El juego terminó")), 10000);
+    QFile extracted(root.filePath(QStringLiteral("natives/legacy/libdemo.so")));
+    QVERIFY(extracted.open(QIODevice::ReadOnly));
+    QCOMPARE(extracted.readAll(), nativeBytes);
 }
 
 QTEST_MAIN(MainWindowTest)

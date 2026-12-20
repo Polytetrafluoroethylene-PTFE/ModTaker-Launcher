@@ -9,6 +9,7 @@
 #include "launch/command_builder.hpp"
 #include "launch/game_process.hpp"
 #include "launch/installed_version.hpp"
+#include "launch/native_extractor.hpp"
 #include "meta/rule.hpp"
 #include "meta/version_info.hpp"
 
@@ -463,6 +464,12 @@ void MainWindow::startGame()
     if (!QDir().mkpath(paths.nativesDirectory)) {
         appendLog(QStringLiteral("No se pudo crear %1\n").arg(paths.nativesDirectory));
         m_statusLabel->setText(QStringLiteral("No se pudo crear el directorio de nativas."));
+        return;
+    }
+    auto nativeExtraction = extractNativeLibraries(libraries.value(), paths);
+    if (!nativeExtraction) {
+        appendLog(nativeExtraction.error() + QLatin1Char('\n'));
+        m_statusLabel->setText(QStringLiteral("No se pudieron extraer las nativas."));
         return;
     }
 

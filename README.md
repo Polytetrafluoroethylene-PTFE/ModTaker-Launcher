@@ -5,10 +5,11 @@ Launcher de Minecraft vanilla para Linux escrito en C++20 y Qt 6 Widgets. Permit
 ## Estado y alcance
 
 - **Plataforma:** Linux (prioridad). Windows tiene soporte básico en la búsqueda de Java; macOS no está contemplado.
-- **Versiones:** vanilla modernas con el esquema de argumentos 1.13+ y 26.x (probado con fixtures de 1.20.1, 1.21.11 y 26.4.1; instalación y lanzamiento real verificados con 1.20.1 y 26.4.1 en Linux y OpenJDK 25).
+- **Versiones:** vanilla modernas con el esquema de argumentos 1.13+ y 26.x (probado con fixtures de 1.18.2, 1.20.1, 1.21.11 y 26.4.1; instalación y lanzamiento real verificados con 1.20.1 y 26.4.1 en Linux y OpenJDK 25).
 - **Cuenta:** perfil offline (sin autenticación Microsoft).
 - **Java:** se usa el Java instalado en el sistema; no se descarga ni se gestiona un runtime propio.
-- **Sin soporte todavía:** loaders/mods, assets legacy (`virtual`/`map_to_resources`), extracción de nativas legadas ni reanudación de descargas canceladas.
+- **Nativas legadas:** en versiones 1.13–1.18 los JAR de nativas se extraen a `natives/<versión>` antes de lanzar.
+- **Sin soporte todavía:** loaders/mods, assets legacy (`virtual`/`map_to_resources`) ni reanudación de descargas canceladas.
 
 ## Requisitos
 
@@ -44,7 +45,7 @@ Los tests de UI usan `QT_QPA_PLATFORM=offscreen` (ya configurado en `CMakeLists.
 
 La carpeta de juego, el nick, la ruta de Java y las versiones seleccionadas se guardan automáticamente con `QSettings` (ubicación nativa de Qt: `~/.config/ModTaker-Launcher/` en Linux).
 
-Antes de lanzar se comprueba que existan el JSON de versión, el jar cliente, las librerías, el índice de assets y un ejecutable de Java; si falta algo se muestra en el log sin iniciar el proceso.
+Antes de lanzar se comprueba que existan el JSON de versión, el jar cliente, las librerías, el índice de assets y un ejecutable de Java; si falta algo se muestra en el log sin iniciar el proceso. Después se extraen las nativas legadas (si las hay) y se lanza el juego.
 
 ## Estructura del proyecto
 

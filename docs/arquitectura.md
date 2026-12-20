@@ -14,8 +14,9 @@ ModTaker-Launcher separa un núcleo independiente de la interfaz (`modtaker_core
 - **`src/core/launch/`**:
   - `CommandBuilder`: función pura que construye los argumentos JVM y del juego, sustituyendo placeholders y validando features.
   - `installed_version`: escaneo de `versions/*/*.json`, rutas locales (`natives/<id>`) y preflight de archivos faltantes.
+  - `native_extractor`: extrae los `nativeJars` legados a `natives/<id>` (zlib, sin `META-INF/`, con validación anti zip-slip).
   - `GameProcess`: ejecuta el comando con `QProcess` sin shell, combina canales y ofrece `stop()` (`terminate()` y `kill()` a los 2 s).
-- **`src/core/java/java_locator.{hpp,cpp}`**: busca un Java compatible (`JAVA_HOME`, `PATH`, `/usr/lib/jvm`, `~/.jdks`, `~/.sdkman`).
+- **`src/core/java/java_locator.{hpp,cpp}`**: busca un Java compatible (`JAVA_HOME`, `PATH`, `/usr/lib/jvm`, `~/.jdks`, `~/.gradle/jdks`, `~/.sdkman`, `~/.local/share/PrismLauncher/java`).
 - **`src/core/accounts/account.{hpp,cpp}`**: perfil offline.
 
 ## Flujos
@@ -31,7 +32,8 @@ ModTaker-Launcher separa un núcleo independiente de la interfaz (`modtaker_core
 1. La UI escanea `versions/*/*.json` de la carpeta de juego y autocompleta Java según la versión elegida.
 2. Con el nick offline se crea la cuenta y se resuelven las librerías con `LibraryResolver`.
 3. `missingLaunchFiles` comprueba jar, librerías, índice de assets y Java antes de lanzar.
-4. `CommandBuilder` genera el comando y `GameProcess` lo ejecuta; la salida se muestra en el log y **Detener** solicita la parada.
+4. `extractNativeLibraries` extrae las nativas legadas a `natives/<id>`; en versiones modernas no hay nada que extraer.
+5. `CommandBuilder` genera el comando y `GameProcess` lo ejecuta; la salida se muestra en el log y **Detener** solicita la parada.
 
 ## Capa UI
 

@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 project(ModTakerLauncher VERSION 0.1.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Widgets Concurrent Test)
+find_package(ZLIB REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -24,6 +25,8 @@ add_library(modtaker_core STATIC
     src/core/launch/command_builder.hpp
     src/core/launch/game_process.cpp
     src/core/launch/game_process.hpp
+    src/core/launch/native_extractor.cpp
+    src/core/launch/native_extractor.hpp
     src/core/launch/installed_version.cpp
     src/core/launch/installed_version.hpp
     src/core/meta/asset_index.cpp
@@ -42,7 +45,7 @@ add_library(modtaker_core STATIC
     src/core/net/download_queue.hpp
 )
 target_include_directories(modtaker_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
-target_link_libraries(modtaker_core PUBLIC Qt6::Core Qt6::Network)
+target_link_libraries(modtaker_core PUBLIC Qt6::Core Qt6::Network ZLIB::ZLIB)
 
 qt_add_executable(ModTakerLauncher
     src/main.cpp
@@ -71,6 +74,7 @@ add_modtaker_test(tst_command_builder tests/unit/tst_command_builder.cpp)
 add_modtaker_test(tst_java_locator tests/unit/tst_java_locator.cpp)
 add_modtaker_test(tst_game_process tests/unit/tst_game_process.cpp)
 add_modtaker_test(tst_installed_versions tests/unit/tst_installed_versions.cpp)
+add_modtaker_test(tst_native_extractor tests/unit/tst_native_extractor.cpp)
 add_modtaker_test(tst_asset_index tests/unit/tst_asset_index.cpp)
 add_modtaker_test(tst_download_queue tests/unit/tst_download_queue.cpp)
 add_modtaker_test(tst_version_installer tests/unit/tst_version_installer.cpp)

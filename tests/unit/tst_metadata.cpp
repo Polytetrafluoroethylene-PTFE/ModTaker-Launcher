@@ -33,6 +33,7 @@ private slots:
     void parsesManifest();
     void rejectsInvalidManifest();
     void parses1201Version();
+    void parses1182Version();
     void parses12111Version();
     void parses2641Version();
     void rejectsVersionWithoutArguments();
@@ -120,6 +121,42 @@ void MetadataTest::parses1201Version()
     QCOMPARE(firstGame.values, QStringList{QStringLiteral("--username")});
     QVERIFY(secondGame.rules.isEmpty());
     QCOMPARE(secondGame.values, QStringList{QStringLiteral("${auth_player_name}")});
+}
+
+void MetadataTest::parses1182Version()
+{
+    const QJsonObject root = loadVersionObject(QStringLiteral("1.18.2.json"));
+    QVERIFY(!root.isEmpty());
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &info = version.value();
+
+    QCOMPARE(info.id, QStringLiteral("1.18.2"));
+    QCOMPARE(info.type, QStringLiteral("release"));
+    QCOMPARE(info.assets, QStringLiteral("1.18"));
+    QCOMPARE(info.assetIndex.id, QStringLiteral("1.18"));
+    QCOMPARE(info.assetIndex.sha1, QStringLiteral("d31a2e85ae149dd1b1a7070b22cb8887892fda6c"));
+    QCOMPARE(info.assetIndex.size, qint64(348724));
+    QCOMPARE(info.assetIndex.totalSize, qint64(468892705));
+    QCOMPARE(info.client.sha1, QStringLiteral("2e9a3e3107cca00d6bc9c97bf7d149cae163ef21"));
+    QCOMPARE(info.client.size, qint64(20259661));
+    QCOMPARE(info.javaVersion.majorVersion, 17);
+    QCOMPARE(info.javaVersion.component, QStringLiteral("java-runtime-beta"));
+    QCOMPARE(info.libraries.size(), 60);
+    QCOMPARE(info.arguments.jvm.size(), 9);
+    QCOMPARE(info.arguments.game.size(), 24);
+    QCOMPARE(info.libraries.first().name, QStringLiteral("com.mojang:logging:1.0.0"));
+    QVERIFY(info.libraries.first().artifact.has_value());
+    QCOMPARE(info.libraries.first().artifact->size, qint64(15343));
+
+    const auto nativeLibrary = std::find_if(info.libraries.cbegin(), info.libraries.cend(), [](const LibraryInfo &library) {
+        return library.name == QStringLiteral("org.lwjgl:lwjgl:3.2.2") && !library.natives.isEmpty();
+    });
+    QVERIFY(nativeLibrary != info.libraries.cend());
+    QVERIFY(nativeLibrary->natives.contains(QStringLiteral("linux")));
+    QCOMPARE(nativeLibrary->natives.value(QStringLiteral("linux")), QStringLiteral("natives-linux"));
+    QVERIFY(nativeLibrary->classifiers.contains(QStringLiteral("natives-linux")));
 }
 
 void MetadataTest::parses12111Version()

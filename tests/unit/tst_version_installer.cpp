@@ -377,7 +377,7 @@ void VersionInstallerTest::cancelDuringManifestFetchStopsAndCleansState()
         "\"type\":\"release\",\"url\":\"")
         + server.url(QStringLiteral("/version.json")).toString().toUtf8()
         + QByteArrayLiteral("\",\"sha1\":\"0000000000000000000000000000000000000000\"}]}");
-    server.addFile(QStringLiteral("/slow-manifest.json"), manifest, 200, 1500);
+    server.addFile(QStringLiteral("/slow-manifest.json"), manifest, 200, 200);
 
     InstallOptions options = optionsFor(fixture);
     options.manifestUrl = server.url(QStringLiteral("/slow-manifest.json"));
@@ -396,7 +396,7 @@ void VersionInstallerTest::cancelDuringManifestFetchStopsAndCleansState()
     QCOMPARE(cancelledSpy.count(), 1);
 
     // The delayed reply must not fire any signal after cancel.
-    QTest::qWait(2000);
+    QTest::qWait(500);
     QCOMPARE(cancelledSpy.count(), 1);
     QCOMPARE(manifestSpy.count(), 0);
     QCOMPARE(manifestFailedSpy.count(), 0);

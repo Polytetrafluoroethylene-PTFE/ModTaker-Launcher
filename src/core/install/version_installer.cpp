@@ -16,6 +16,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <utility>
 
 namespace modtaker {
 
@@ -120,6 +121,8 @@ void VersionInstaller::cancel()
     m_queue->cancel();
     m_operation = Operation::None;
     m_stage = InstallStage::None;
+    m_version = VersionInfo{};
+    m_libraries = ResolvedLibraries{};
     m_errorString.clear();
     emit cancelled();
 }
@@ -158,7 +161,7 @@ void VersionInstaller::handleManifestReply(QNetworkReply *reply)
         failOperation(QStringLiteral("Invalid version manifest: %1").arg(manifest.error()));
         return;
     }
-    m_manifest = manifest.value();
+    m_manifest = std::move(manifest.value());
 
     if (operation == Operation::Manifest) {
         m_operation = Operation::None;
@@ -203,29 +206,31 @@ void VersionInstaller::handleQueueFinished()
     if (m_stage == InstallStage::VersionJson) {
         const QString versionJsonPath = root.filePath(
             QStringLiteral("versions/") + m_versionId + QLatin1Char('/') + m_versionId + QStringLiteral(".json"));
-        QFile file(versionJsonPath);
-        if (!file.open(QIODevice::ReadOnly)) {
-            failOperation(QStringLiteral("Cannot read %1").arg(versionJsonPath));
-            return;
+        {
+            QFile file(versionJsonPath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                failOperation(QStringLiteral("Cannot read %1").arg(versionJsonPath));
+                return;
+            }
+            auto json = parseJsonObject(file.readAll());
+            if (!json) {
+                failOperation(QStringLiteral("Invalid version JSON: %1").arg(json.error()));
+                return;
+            }
+            auto version = VersionInfo::fromJson(json.value());
+            if (!version) {
+                failOperation(QStringLiteral("Invalid version JSON: %1").arg(version.error()));
+                return;
+            }
+            m_version = std::move(version.value());
         }
-        auto json = parseJsonObject(file.readAll());
-        if (!json) {
-            failOperation(QStringLiteral("Invalid version JSON: %1").arg(json.error()));
-            return;
-        }
-        auto version = VersionInfo::fromJson(json.value());
-        if (!version) {
-            failOperation(QStringLiteral("Invalid version JSON: %1").arg(version.error()));
-            return;
-        }
-        m_version = version.value();
 
         auto libraries = resolveLibraries(m_version.libraries, Environment::current());
         if (!libraries) {
             failOperation(libraries.error());
             return;
         }
-        m_libraries = libraries.value();
+        m_libraries = std::move(libraries.value());
 
         m_stage = InstallStage::AssetIndex;
         emit statusChanged(QStringLiteral("Descargando índice de assets..."));
@@ -245,75 +250,88 @@ void VersionInstaller::handleQueueFinished()
     if (m_stage == InstallStage::AssetIndex) {
         const QString indexPath = root.filePath(
             QStringLiteral("assets/indexes/") + m_version.assetIndex.id + QStringLiteral(".json"));
-        QFile file(indexPath);
-        if (!file.open(QIODevice::ReadOnly)) {
-            failOperation(QStringLiteral("Cannot read %1").arg(indexPath));
-            return;
-        }
-        auto json = parseJsonObject(file.readAll());
-        if (!json) {
-            failOperation(QStringLiteral("Invalid asset index: %1").arg(json.error()));
-            return;
-        }
-        auto index = AssetIndex::fromJson(json.value());
-        if (!index) {
-            failOperation(QStringLiteral("Invalid asset index: %1").arg(index.error()));
-            return;
+        AssetIndex index;
+        {
+            QFile file(indexPath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                failOperation(QStringLiteral("Cannot read %1").arg(indexPath));
+                return;
+            }
+            auto json = parseJsonObject(file.readAll());
+            if (!json) {
+                failOperation(QStringLiteral("Invalid asset index: %1").arg(json.error()));
+                return;
+            }
+            auto parsedIndex = AssetIndex::fromJson(json.value());
+            if (!parsedIndex) {
+                failOperation(QStringLiteral("Invalid asset index: %1").arg(parsedIndex.error()));
+                return;
+            }
+            index = std::move(parsedIndex.value());
         }
 
         QList<DownloadItem> items;
-        QSet<QString> destinations;
-        auto addItem = [&items, &destinations](const QString &destination,
-                                               const QString &url,
-                                               const QString &sha1,
-                                               qint64 size) {
-            const QString cleaned = QDir::cleanPath(destination);
-            if (destinations.contains(cleaned)) {
-                return;
+        {
+            const qsizetype estimatedItems = index.objects.size() + m_libraries.classpath.size()
+                + m_libraries.nativeJars.size() + 1;
+            items.reserve(estimatedItems);
+            QSet<QString> destinations;
+            destinations.reserve(estimatedItems);
+            auto addItem = [&items, &destinations](const QString &destination,
+                                                   const QString &url,
+                                                   const QString &sha1,
+                                                   qint64 size) {
+                const QString cleaned = QDir::cleanPath(destination);
+                if (destinations.contains(cleaned)) {
+                    return;
+                }
+                destinations.insert(cleaned);
+                DownloadItem item;
+                item.url = QUrl(url);
+                item.destinationPath = cleaned;
+                item.sha1 = sha1;
+                item.size = size;
+                items.append(std::move(item));
+            };
+
+            addItem(root.filePath(QStringLiteral("versions/") + m_versionId + QLatin1Char('/') + m_versionId
+                                  + QStringLiteral(".jar")),
+                    m_version.client.url, m_version.client.sha1, m_version.client.size);
+
+            const QDir librariesDirectory(root.filePath(QStringLiteral("libraries")));
+            auto addLibrary = [&](const ResolvedArtifact &artifact) {
+                addItem(librariesDirectory.filePath(artifact.relativePath), artifact.url, artifact.sha1, artifact.size);
+            };
+            for (const ResolvedArtifact &artifact : m_libraries.classpath) {
+                addLibrary(artifact);
             }
-            destinations.insert(cleaned);
-            DownloadItem item;
-            item.url = QUrl(url);
-            item.destinationPath = cleaned;
-            item.sha1 = sha1;
-            item.size = size;
-            items.append(item);
-        };
-
-        addItem(root.filePath(QStringLiteral("versions/") + m_versionId + QLatin1Char('/') + m_versionId
-                              + QStringLiteral(".jar")),
-                m_version.client.url, m_version.client.sha1, m_version.client.size);
-
-        const QDir librariesDirectory(root.filePath(QStringLiteral("libraries")));
-        auto addLibrary = [&](const ResolvedArtifact &artifact) {
-            addItem(librariesDirectory.filePath(artifact.relativePath), artifact.url, artifact.sha1, artifact.size);
-        };
-        for (const ResolvedArtifact &artifact : m_libraries.classpath) {
-            addLibrary(artifact);
-        }
-        for (const ResolvedArtifact &artifact : m_libraries.nativeJars) {
-            addLibrary(artifact);
-        }
-
-        QString baseUrl = m_options.resourcesBaseUrl.toString();
-        if (!baseUrl.endsWith(QLatin1Char('/'))) {
-            baseUrl += QLatin1Char('/');
-        }
-        const QDir objectsDirectory(root.filePath(QStringLiteral("assets/objects")));
-        QSet<QString> seenHashes;
-        for (auto it = index.value().objects.cbegin(); it != index.value().objects.cend(); ++it) {
-            const AssetObject &object = it.value();
-            if (seenHashes.contains(object.hash)) {
-                continue;
+            for (const ResolvedArtifact &artifact : m_libraries.nativeJars) {
+                addLibrary(artifact);
             }
-            seenHashes.insert(object.hash);
-            const QString relative = object.hash.left(2) + QLatin1Char('/') + object.hash;
-            addItem(objectsDirectory.filePath(relative), baseUrl + relative, object.hash, object.size);
+
+            QString baseUrl = m_options.resourcesBaseUrl.toString();
+            if (!baseUrl.endsWith(QLatin1Char('/'))) {
+                baseUrl += QLatin1Char('/');
+            }
+            const QDir objectsDirectory(root.filePath(QStringLiteral("assets/objects")));
+            QSet<QString> seenHashes;
+            seenHashes.reserve(index.objects.size());
+            for (auto it = index.objects.cbegin(); it != index.objects.cend(); ++it) {
+                const AssetObject &object = it.value();
+                if (seenHashes.contains(object.hash)) {
+                    continue;
+                }
+                seenHashes.insert(object.hash);
+                const QString relative = object.hash.left(2) + QLatin1Char('/') + object.hash;
+                addItem(objectsDirectory.filePath(relative), baseUrl + relative, object.hash, object.size);
+            }
         }
 
         m_stage = InstallStage::GameFiles;
         emit statusChanged(QStringLiteral("Descargando archivos del juego..."));
-        if (!m_queue->start(items, 4)) {
+        m_version = VersionInfo{};
+        m_libraries = ResolvedLibraries{};
+        if (!m_queue->start(std::move(items), 4)) {
             failOperation(m_queue->errorString());
         }
         return;
@@ -324,6 +342,8 @@ void VersionInstaller::handleQueueFinished()
         const QString installedId = m_versionId;
         m_operation = Operation::None;
         m_stage = InstallStage::None;
+        m_version = VersionInfo{};
+        m_libraries = ResolvedLibraries{};
         m_errorString.clear();
         emit finished(installedId);
     }
@@ -342,6 +362,8 @@ void VersionInstaller::failOperation(const QString &message)
     const Operation operation = m_operation;
     m_operation = Operation::None;
     m_stage = InstallStage::None;
+    m_version = VersionInfo{};
+    m_libraries = ResolvedLibraries{};
     m_errorString = message;
 
     if (operation == Operation::Manifest) {

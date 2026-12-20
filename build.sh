@@ -6,4 +6,4 @@ build_dir="$root_dir/build"
 
 cmake -S "$root_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Debug
 cmake --build "$build_dir" -j"$(nproc)"
-ctest --test-dir "$build_dir" --output-on-failure
+ctest --test-dir "$build_dir" --output-on-failure -j"$(nproc)"

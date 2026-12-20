@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QList>
 #include <QNetworkAccessManager>
@@ -56,6 +57,7 @@ private:
     void launch(const DownloadItem &item);
     void handleReadyRead(QNetworkReply *reply);
     void handleReplyFinished(QNetworkReply *reply);
+    void emitProgress(bool force = false);
     void fail(const QString &message);
     void cleanupActive();
 
@@ -68,6 +70,7 @@ private:
     qsizetype m_nextIndex = 0;
     int m_activeCount = 0;
     int m_maxConcurrent = 4;
+    QElapsedTimer m_progressTimer;
     qint64 m_completedBytes = 0;
     qint64 m_totalBytes = 0;
     bool m_running = false;

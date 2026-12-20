@@ -207,7 +207,7 @@ void GameProcessTest::stopDoesNotKillNextProcess()
     command.program = scriptPath;
     command.workingDirectory = temp.path();
 
-    GameProcess process;
+    GameProcess process(nullptr, 50);
     ProcessOutcome outcome;
     observe(process, outcome);
 
@@ -219,8 +219,8 @@ void GameProcessTest::stopDoesNotKillNextProcess()
     QVERIFY2(process.start(command), qPrintable(process.errorString()));
     QTRY_VERIFY_WITH_TIMEOUT(process.isRunning(), 5000);
 
-    // The pending kill from the previous stop() fires after 2 s.
-    QTest::qWait(2500);
+    // The pending kill from the previous stop() fires after 50 ms.
+    QTest::qWait(150);
     QVERIFY2(process.isRunning(), "the stop timer killed the newly started process");
 
     process.stop();

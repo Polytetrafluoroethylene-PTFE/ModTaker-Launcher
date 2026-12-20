@@ -277,7 +277,7 @@ void DownloadQueueTest::cancelDuringVerificationStopsCleanly()
     QVERIFY(temp.isValid());
     const QDir root(temp.path());
     const QString existingPath = root.filePath(QStringLiteral("existing.bin"));
-    writeAll(existingPath, QByteArray(16 * 1024 * 1024, 'x'));
+    writeAll(existingPath, QByteArray(4 * 1024 * 1024, 'x'));
     const QString fastPath = root.filePath(QStringLiteral("fast.bin"));
 
     DownloadQueue queue;
@@ -294,10 +294,10 @@ void DownloadQueueTest::cancelDuringVerificationStopsCleanly()
     QVERIFY(queue.isRunning());
     queue.cancel();
     QVERIFY(!queue.isRunning());
-    QTest::qWait(200);
+    QTest::qWait(100);
     QVERIFY(finishedSpy.isEmpty());
     QVERIFY(failedSpy.isEmpty());
-    QCOMPARE(QFileInfo(existingPath).size(), qint64(16 * 1024 * 1024));
+    QCOMPARE(QFileInfo(existingPath).size(), qint64(4 * 1024 * 1024));
 
     QVERIFY(queue.start({makeItem(server, QStringLiteral("/fast.bin"), fastData, fastPath)}));
     QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1, 5000);

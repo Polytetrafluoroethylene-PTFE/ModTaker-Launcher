@@ -13,8 +13,9 @@ constexpr qsizetype kMaxOutputCharacters = 256 * 1024;
 
 } // namespace
 
-GameProcess::GameProcess(QObject *parent)
+GameProcess::GameProcess(QObject *parent, int killTimeoutMs)
     : QObject(parent)
+    , m_killTimeoutMs(killTimeoutMs)
 {
     m_process.setProcessChannelMode(QProcess::MergedChannels);
 
@@ -68,7 +69,7 @@ void GameProcess::stop()
 
     const quint64 generation = m_generation;
     m_process.terminate();
-    QTimer::singleShot(2000, this, [this, generation]() {
+    QTimer::singleShot(m_killTimeoutMs, this, [this, generation]() {
         if (m_generation == generation && m_process.state() != QProcess::NotRunning) {
             m_process.kill();
         }

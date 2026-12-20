@@ -15,6 +15,7 @@
 #include <QTimer>
 
 #include <functional>
+#include <memory>
 #include <utility>
 
 namespace modtaker {
@@ -74,6 +75,30 @@ bool fileIsValid(const QString &path, const QString &sha1, qint64 size)
         return false;
     }
     return actualSha1.compare(sha1, Qt::CaseInsensitive) == 0;
+}
+
+bool storeObjectIsValid(const ContentStore &store, const QString &sha1, qint64 size, const QString &objectPath)
+{
+    const QFileInfo info(objectPath);
+    if (!info.isFile()) {
+        return false;
+    }
+    if (size >= 0 && info.size() != size) {
+        return false;
+    }
+    return store.hasValidObject(sha1);
+}
+
+bool destinationIsStoreObject(const QString &destinationPath, const QString &objectPath)
+{
+    if (objectPath.isEmpty()) {
+        return false;
+    }
+    const QString destinationCanonical = QFileInfo(destinationPath).canonicalFilePath();
+    if (destinationCanonical.isEmpty()) {
+        return false;
+    }
+    return destinationCanonical == QFileInfo(objectPath).canonicalFilePath();
 }
 
 QString partPathFor(const QString &destinationPath)
@@ -143,26 +168,47 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
     m_network.clearAccessCache();
 
     const QString storeRoot = m_storeRoot;
-    runInPool(m_pool, [this, generation, items, storeRoot]() {
+    auto sharedItems = std::make_shared<QList<DownloadItem>>(std::move(items));
+    runInPool(m_pool, [this, generation, sharedItems, storeRoot]() {
         QList<bool> valid;
         QList<bool> reusable;
-        valid.reserve(items.size());
-        reusable.reserve(items.size());
+        valid.reserve(sharedItems->size());
+        reusable.reserve(sharedItems->size());
         const ContentStore store(storeRoot);
-        for (const DownloadItem &item : items) {
-            const bool destinationValid = fileIsValid(item.destinationPath, item.sha1, item.size);
+        for (const DownloadItem &item : std::as_const(*sharedItems)) {
+            const bool storeEligible = !storeRoot.isEmpty() && ContentStore::isValidSha1(item.sha1);
+            const QString objectPath = storeEligible ? store.objectPath(item.sha1) : QString();
+            const bool destinationIsObject = storeEligible
+                && destinationIsStoreObject(item.destinationPath, objectPath);
+            bool destinationValid = false;
+            bool objectValid = false;
+            bool objectChecked = false;
+            if (destinationIsObject) {
+                objectValid = storeObjectIsValid(store, item.sha1, item.size, objectPath);
+                objectChecked = true;
+                destinationValid = objectValid;
+            } else {
+                destinationValid = fileIsValid(item.destinationPath, item.sha1, item.size);
+            }
+            bool canReuse = !destinationValid && storeEligible;
+            if (canReuse) {
+                if (!objectChecked) {
+                    objectValid = storeObjectIsValid(store, item.sha1, item.size, objectPath);
+                }
+                canReuse = objectValid;
+            }
             valid.append(destinationValid);
-            reusable.append(!destinationValid && !storeRoot.isEmpty() && ContentStore::isValidSha1(item.sha1)
-                            && store.hasValidObject(item.sha1));
+            reusable.append(canReuse);
         }
 
-        QMetaObject::invokeMethod(this, [this, generation, items, valid, reusable, storeRoot]() {
+        QMetaObject::invokeMethod(this, [this, generation, sharedItems, valid, reusable, storeRoot]() {
             if (!m_running || m_failed || m_generation != generation) {
                 return;
             }
             ContentStore store(storeRoot);
-            for (qsizetype i = 0; i < items.size(); ++i) {
-                const DownloadItem &item = items.at(i);
+            m_pending.reserve(valid.size());
+            for (qsizetype i = 0; i < sharedItems->size(); ++i) {
+                DownloadItem &item = (*sharedItems)[i];
                 if (item.size >= 0) {
                     m_totalBytes += item.size;
                 }
@@ -184,16 +230,17 @@ bool DownloadQueue::start(QList<DownloadItem> items, int maxConcurrent)
                         m_totalBytes += existingSize;
                     }
                 } else {
-                    m_pending.append(item);
+                    m_pending.append(std::move(item));
                 }
             }
 
-            emit progress(m_completedBytes, m_totalBytes);
+            emitProgress(true);
 
             if (m_pending.isEmpty()) {
                 QTimer::singleShot(0, this, [this, generation]() {
                     if (m_running && !m_failed && m_generation == generation) {
                         m_running = false;
+                        emitProgress(true);
                         emit finished();
                     }
                 });
@@ -234,8 +281,22 @@ void DownloadQueue::startNext()
 
     if (m_activeCount == 0 && m_nextIndex >= m_pending.size() && m_verifyingParts.isEmpty() && m_running) {
         m_running = false;
+        emitProgress(true);
         emit finished();
     }
+}
+
+void DownloadQueue::emitProgress(bool force)
+{
+    if (!force && m_progressTimer.isValid() && m_progressTimer.elapsed() < 50) {
+        return;
+    }
+    if (m_progressTimer.isValid()) {
+        m_progressTimer.restart();
+    } else {
+        m_progressTimer.start();
+    }
+    emit progress(m_completedBytes, m_totalBytes);
 }
 
 void DownloadQueue::launch(const DownloadItem &item)
@@ -293,7 +354,7 @@ void DownloadQueue::handleReadyRead(QNetworkReply *reply)
     if (it.value().item.size < 0) {
         m_totalBytes += written;
     }
-    emit progress(m_completedBytes, m_totalBytes);
+    emitProgress();
 }
 
 void DownloadQueue::handleReplyFinished(QNetworkReply *reply)

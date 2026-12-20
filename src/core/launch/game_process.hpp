@@ -16,7 +16,7 @@ class GameProcess : public QObject
     Q_OBJECT
 
 public:
-    explicit GameProcess(QObject *parent = nullptr);
+    explicit GameProcess(QObject *parent = nullptr, int killTimeoutMs = 2000);
     ~GameProcess() override;
 
     bool start(const LaunchCommand &command);
@@ -41,6 +41,7 @@ private:
     QString m_output;
     QString m_errorString;
     quint64 m_generation = 0;
+    int m_killTimeoutMs = 2000;
 };
 
 } // namespace modtaker

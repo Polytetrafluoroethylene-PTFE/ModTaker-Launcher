@@ -93,6 +93,13 @@ MainWindow::MainWindow(QWidget *parent, const InstallOptions &installOptions, co
     installRow->addWidget(m_installProgress, 1);
     form->addRow(QStringLiteral("Instalar versión:"), installRow);
 
+    m_loaderCombo = new QComboBox(central);
+    m_loaderCombo->setObjectName(QStringLiteral("loaderCombo"));
+    m_loaderCombo->addItem(QStringLiteral("Ninguno"), static_cast<int>(LoaderKind::None));
+    m_loaderCombo->addItem(QStringLiteral("Fabric"), static_cast<int>(LoaderKind::Fabric));
+    m_loaderCombo->addItem(QStringLiteral("Quilt"), static_cast<int>(LoaderKind::Quilt));
+    form->addRow(QStringLiteral("Loader:"), m_loaderCombo);
+
     m_nickEdit = new QLineEdit(QStringLiteral("Player"), central);
     m_nickEdit->setObjectName(QStringLiteral("nickEdit"));
     form->addRow(QStringLiteral("Nick offline:"), m_nickEdit);
@@ -596,14 +603,20 @@ void MainWindow::installSelectedVersion()
         m_statusLabel->setText(QStringLiteral("No hay versiones disponibles en el manifest."));
         return;
     }
+    const LoaderKind loader = static_cast<LoaderKind>(m_loaderCombo->currentData().toInt());
 
     m_installing = true;
     m_installProgress->setRange(0, 0);
     m_statusLabel->setText(QStringLiteral("Iniciando instalación..."));
-    appendLog(QStringLiteral("Instalando versión %1...\n").arg(versionId));
+    if (loader == LoaderKind::None) {
+        appendLog(QStringLiteral("Instalando versión %1...\n").arg(versionId));
+    } else {
+        appendLog(QStringLiteral("Instalando versión %1 con %2...\n")
+                      .arg(versionId, m_loaderCombo->currentText()));
+    }
     updateControls();
 
-    if (!m_installer->install(dataRoot, versionId)) {
+    if (!m_installer->install(dataRoot, versionId, loader)) {
         m_installing = false;
         appendLog(m_installer->errorString() + QLatin1Char('\n'));
         m_statusLabel->setText(QStringLiteral("No se pudo iniciar la instalación."));
@@ -747,6 +760,7 @@ void MainWindow::updateControls()
     m_browseJavaButton->setEnabled(!busy);
     const bool canInstall = !busy && m_installVersionCombo->count() > 0;
     m_installVersionCombo->setEnabled(canInstall);
+    m_loaderCombo->setEnabled(canInstall);
     m_installButton->setEnabled(canInstall);
     m_cancelInstallButton->setVisible(m_installing);
     m_cancelInstallButton->setEnabled(m_installing);

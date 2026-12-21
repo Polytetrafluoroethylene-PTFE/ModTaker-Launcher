@@ -126,6 +126,7 @@ private slots:
     void launchesInstalledVersionWithFakeJava();
     void reportsMissingFilesBeforeLaunch();
     void installsVersionFromManifest();
+    void installsFabricLoaderFromUi();
     void cancelsInstallation();
     void persistsSettings();
     void loadsLegacyGameDirectorySetting();
@@ -266,6 +267,48 @@ void MainWindowTest::installsVersionFromManifest()
     const QString jarPath = QDir(temp.path()).filePath(QStringLiteral("versions/1.20.1/1.20.1.jar"));
     QVERIFY(QFileInfo::exists(jarPath));
     QVERIFY(QFileInfo(jarPath).isSymLink());
+}
+
+void MainWindowTest::installsFabricLoaderFromUi()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture fixture = registerFakeInstall(server);
+    const FakeLoaderFixture loader = registerFakeLoader(server, false);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    InstallOptions options;
+    options.manifestUrl = fixture.manifestUrl;
+    options.resourcesBaseUrl = fixture.resourcesBaseUrl;
+    options.fabricMetaBaseUrl = loader.metaBaseUrl;
+    const QString settingsPath = QDir(temp.path()).filePath(QStringLiteral("settings.ini"));
+    MainWindow window(nullptr, options, settingsPath);
+
+    auto *dataDirEdit = window.findChild<QLineEdit *>(QStringLiteral("dataDirEdit"));
+    auto *versionCombo = window.findChild<QComboBox *>(QStringLiteral("versionCombo"));
+    auto *installVersionCombo = window.findChild<QComboBox *>(QStringLiteral("installVersionCombo"));
+    auto *loaderCombo = window.findChild<QComboBox *>(QStringLiteral("loaderCombo"));
+    auto *installButton = window.findChild<QPushButton *>(QStringLiteral("installButton"));
+    auto *logView = window.findChild<QPlainTextEdit *>(QStringLiteral("logView"));
+    QVERIFY(dataDirEdit && versionCombo && installVersionCombo && loaderCombo && installButton && logView);
+    QCOMPARE(loaderCombo->count(), 3);
+    QCOMPARE(loaderCombo->itemText(0), QStringLiteral("Ninguno"));
+    QCOMPARE(loaderCombo->itemText(1), QStringLiteral("Fabric"));
+    QCOMPARE(loaderCombo->itemText(2), QStringLiteral("Quilt"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(installVersionCombo->count() == 1, 5000);
+    dataDirEdit->setText(temp.path());
+    QMetaObject::invokeMethod(dataDirEdit, "editingFinished", Qt::DirectConnection);
+    loaderCombo->setCurrentIndex(loaderCombo->findText(QStringLiteral("Fabric")));
+    installButton->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(versionCombo->findText(loader.loaderId) >= 0, 15000);
+    QCOMPARE(versionCombo->currentText(), loader.loaderId);
+    QVERIFY(logView->toPlainText().contains(QStringLiteral("Versión %1 instalada.").arg(loader.loaderId)));
+    const QString loaderJson = QDir(temp.path()).filePath(
+        QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/') + loader.loaderId + QStringLiteral(".json"));
+    QVERIFY(QFileInfo::exists(loaderJson));
 }
 
 void MainWindowTest::cancelsInstallation()

@@ -10,9 +10,13 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
+#include "accounts/account.hpp"
+#include "common/json.hpp"
 #include "http_test_server.hpp"
 #include "install/version_installer.hpp"
 #include "install_test_fixture.hpp"
+#include "launch/command_builder.hpp"
+#include "meta/library_resolver.hpp"
 
 using namespace modtaker;
 
@@ -43,6 +47,17 @@ InstallOptions optionsFor(const FakeInstallFixture &fixture)
     InstallOptions options;
     options.manifestUrl = fixture.manifestUrl;
     options.resourcesBaseUrl = fixture.resourcesBaseUrl;
+    return options;
+}
+
+InstallOptions optionsForLoader(const FakeInstallFixture &fixture, const FakeLoaderFixture &loader)
+{
+    InstallOptions options = optionsFor(fixture);
+    if (loader.quilt) {
+        options.quiltMetaBaseUrl = loader.metaBaseUrl;
+    } else {
+        options.fabricMetaBaseUrl = loader.metaBaseUrl;
+    }
     return options;
 }
 
@@ -112,6 +127,12 @@ private slots:
     void rejectsUnsafeVersionId();
     void rejectsUnsafeManifestId();
     void reportsManifestErrors();
+    void installsFabricLoader();
+    void installsQuiltLoader();
+    void cancelsLoaderProfileFetch();
+    void failsWhenLoaderVersionIsUnavailable();
+    void failsOnInvalidLoaderSha1();
+    void rejectsLoaderOnLegacyBaseVersion();
 };
 
 void VersionInstallerTest::fetchesManifestAndInstalls()
@@ -470,6 +491,237 @@ void VersionInstallerTest::reportsManifestErrors()
     missingInstaller.fetchManifest();
     QTRY_VERIFY_WITH_TIMEOUT(missingFailedSpy.count() == 1, 5000);
     QVERIFY(!missingFailedSpy.at(0).at(0).toString().isEmpty());
+}
+
+void VersionInstallerTest::installsFabricLoader()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server);
+    const FakeLoaderFixture loader = registerFakeLoader(server, false);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsForLoader(base, loader));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Fabric));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 15000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(finishedSpy.at(0).at(0).toString(), loader.loaderId);
+    QVERIFY(!installer.isBusy());
+
+    const QString loaderJsonPath = root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                                 + loader.loaderId + QStringLiteral(".json"));
+    QFile loaderJsonFile(loaderJsonPath);
+    QVERIFY(loaderJsonFile.open(QIODevice::ReadOnly));
+    auto json = parseJsonObject(loaderJsonFile.readAll());
+    QVERIFY2(json.isOk(), qPrintable(json.error()));
+    auto version = VersionInfo::fromJson(json.value());
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const VersionInfo &merged = version.value();
+    QCOMPARE(merged.id, loader.loaderId);
+    QCOMPARE(merged.mainClass, loader.mainClass);
+    QCOMPARE(merged.type, QStringLiteral("release"));
+    QCOMPARE(merged.assetIndex.id, base.assetIndexId);
+    QCOMPARE(merged.client.sha1, QString::fromLatin1(TestHttpServer::sha1(base.clientJar)));
+    QCOMPARE(merged.libraries.size(), 2);
+    QCOMPARE(merged.libraries.at(0).name, QStringLiteral("org.ow2.asm:asm:9.5"));
+    QCOMPARE(merged.libraries.at(0).artifact->sha1,
+             QString::fromLatin1(TestHttpServer::sha1(loader.asmJar)));
+    QCOMPARE(merged.libraries.at(1).name, QStringLiteral("com.example:demo:2.0"));
+
+    QStringList jvmValues;
+    for (const ArgumentEntry &entry : merged.arguments.jvm) {
+        jvmValues.append(entry.values);
+    }
+    QVERIFY(jvmValues.contains(QStringLiteral("-Dbase.test=1")));
+    QVERIFY(jvmValues.contains(QStringLiteral("-Dloader.test=1")));
+    QVERIFY(jvmValues.indexOf(QStringLiteral("-Dbase.test=1"))
+            < jvmValues.indexOf(QStringLiteral("-Dloader.test=1")));
+
+    verifyStoredLink(root,
+                     root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                   + loader.loaderId + QStringLiteral(".jar")),
+                     QString::fromLatin1(TestHttpServer::sha1(base.clientJar)), base.clientJar);
+    verifyStoredLink(root, root.filePath(QStringLiteral("libraries/org/ow2/asm/asm/9.5/asm-9.5.jar")),
+                     QString::fromLatin1(TestHttpServer::sha1(loader.asmJar)), loader.asmJar);
+    verifyStoredLink(root, root.filePath(QStringLiteral("libraries/com/example/demo/2.0/demo-2.0.jar")),
+                     QString::fromLatin1(TestHttpServer::sha1(loader.demoJar)), loader.demoJar);
+    QCOMPARE(readAll(root.filePath(QStringLiteral("versions/1.20.1/1.20.1.json"))), base.versionJson);
+    QVERIFY(QFileInfo::exists(root.filePath(QStringLiteral("libraries/") + base.libraryPath)));
+
+    QCOMPARE(server.requestCount(loader.listPath), 1);
+    QCOMPARE(server.requestCount(loader.profilePath), 1);
+    QCOMPARE(server.requestCount(loader.asmSha1Path), 1);
+    QCOMPARE(server.requestCount(loader.asmJarPath), 1);
+    QCOMPARE(server.requestCount(loader.demoJarPath), 1);
+
+    const Environment environment = Environment::current();
+    auto libraries = resolveLibraries(merged.libraries, environment);
+    QVERIFY2(libraries.isOk(), qPrintable(libraries.error()));
+    LaunchPaths paths;
+    paths.javaExecutable = QStringLiteral("/bin/java");
+    paths.gameDirectory = root.filePath(QStringLiteral("instances/test/.minecraft"));
+    paths.assetsDirectory = root.filePath(QStringLiteral("assets"));
+    paths.librariesDirectory = root.filePath(QStringLiteral("libraries"));
+    paths.nativesDirectory = root.filePath(QStringLiteral("instances/test/natives"));
+    paths.versionJar = root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                     + loader.loaderId + QStringLiteral(".jar"));
+    const Account account = makeOfflineAccount(QStringLiteral("Player"));
+    auto command = buildLaunchCommand(merged, environment, account, libraries.value(), paths);
+    QVERIFY2(command.isOk(), qPrintable(command.error()));
+    QCOMPARE(command.value().program, paths.javaExecutable);
+    QVERIFY(command.value().arguments.contains(loader.mainClass));
+    QVERIFY(command.value().arguments.contains(QStringLiteral("-Dbase.test=1")));
+    QVERIFY(command.value().arguments.contains(QStringLiteral("-Dloader.test=1")));
+}
+
+void VersionInstallerTest::installsQuiltLoader()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server);
+    const FakeLoaderFixture loader = registerFakeLoader(server, true);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsForLoader(base, loader));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Quilt));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 15000);
+    QVERIFY2(failedSpy.isEmpty(), failedSpy.isEmpty() ? "" : qPrintable(failedSpy.at(0).at(0).toString()));
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(finishedSpy.at(0).at(0).toString(), loader.loaderId);
+
+    const QString loaderJsonPath = root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                                 + loader.loaderId + QStringLiteral(".json"));
+    QFile loaderJsonFile(loaderJsonPath);
+    QVERIFY(loaderJsonFile.open(QIODevice::ReadOnly));
+    auto json = parseJsonObject(loaderJsonFile.readAll());
+    QVERIFY2(json.isOk(), qPrintable(json.error()));
+    auto version = VersionInfo::fromJson(json.value());
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    QCOMPARE(version.value().id, loader.loaderId);
+    QCOMPARE(version.value().mainClass, loader.mainClass);
+    verifyStoredLink(root, root.filePath(QStringLiteral("libraries/org/ow2/asm/asm/9.5/asm-9.5.jar")),
+                     QString::fromLatin1(TestHttpServer::sha1(loader.asmJar)), loader.asmJar);
+    verifyStoredLink(root, root.filePath(QStringLiteral("libraries/com/example/demo/2.0/demo-2.0.jar")),
+                     QString::fromLatin1(TestHttpServer::sha1(loader.demoJar)), loader.demoJar);
+    QCOMPARE(server.requestCount(loader.listPath), 1);
+    QCOMPARE(server.requestCount(loader.profilePath), 1);
+    QCOMPARE(server.requestCount(loader.asmSha1Path), 1);
+}
+
+void VersionInstallerTest::cancelsLoaderProfileFetch()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server);
+    const FakeLoaderFixture loader = registerFakeLoader(server, false);
+    server.addFile(loader.profilePath, loader.profileJson, 200, 5000);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsForLoader(base, loader));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QSignalSpy cancelledSpy(&installer, &VersionInstaller::cancelled);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Fabric));
+    QTRY_VERIFY_WITH_TIMEOUT(server.requestCount(loader.profilePath) == 1, 15000);
+
+    installer.cancel();
+    QVERIFY(!installer.isBusy());
+    QCOMPARE(cancelledSpy.count(), 1);
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(failedSpy.isEmpty());
+    const QString loaderJsonPath = root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                                 + loader.loaderId + QStringLiteral(".json"));
+    QVERIFY(!QFileInfo::exists(loaderJsonPath));
+
+    QTest::qWait(500);
+    QCOMPARE(cancelledSpy.count(), 1);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 0);
+    QDirIterator it(temp.path(), {QStringLiteral("*.part")}, QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(!it.hasNext());
+}
+
+void VersionInstallerTest::failsWhenLoaderVersionIsUnavailable()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    InstallOptions options = optionsFor(base);
+    options.fabricMetaBaseUrl = server.url(QStringLiteral("/missing-meta/"));
+    VersionInstaller installer(options);
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Fabric));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 15000);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("Fabric")));
+    QVERIFY(!installer.isBusy());
+}
+
+void VersionInstallerTest::failsOnInvalidLoaderSha1()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server);
+    const FakeLoaderFixture loader = registerFakeLoader(server, false);
+    server.addFile(loader.asmSha1Path, QByteArrayLiteral("not-a-sha1"));
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QDir root(temp.path());
+
+    VersionInstaller installer(optionsForLoader(base, loader));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Fabric));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 15000);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("SHA1")));
+    QVERIFY(!installer.isBusy());
+    const QString loaderJsonPath = root.filePath(QStringLiteral("versions/") + loader.loaderId + QLatin1Char('/')
+                                                 + loader.loaderId + QStringLiteral(".json"));
+    QVERIFY(!QFileInfo::exists(loaderJsonPath));
+}
+
+void VersionInstallerTest::rejectsLoaderOnLegacyBaseVersion()
+{
+    TestHttpServer server;
+    QVERIFY(server.isValid());
+    const FakeInstallFixture base = registerFakeInstall(server, true);
+    const FakeLoaderFixture loader = registerFakeLoader(server, false, base.versionId);
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    VersionInstaller installer(optionsForLoader(base, loader));
+    QSignalSpy finishedSpy(&installer, &VersionInstaller::finished);
+    QSignalSpy failedSpy(&installer, &VersionInstaller::failed);
+    QVERIFY(installer.install(temp.path(), base.versionId, LoaderKind::Fabric));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() == 1 || failedSpy.count() == 1, 15000);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(failedSpy.count(), 1);
+    QVERIFY(failedSpy.at(0).at(0).toString().contains(QStringLiteral("does not support Fabric")));
+    QVERIFY(!installer.isBusy());
 }
 
 QTEST_GUILESS_MAIN(VersionInstallerTest)

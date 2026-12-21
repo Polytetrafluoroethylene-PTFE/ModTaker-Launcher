@@ -112,7 +112,10 @@ inline FakeInstallFixture registerFakeInstall(TestHttpServer &server, bool legac
                            QStringLiteral("--username ${auth_player_name} --version ${version_name}"));
     } else {
         versionRoot.insert(QStringLiteral("arguments"),
-                           QJsonObject{{QStringLiteral("game"), QJsonArray{}}, {QStringLiteral("jvm"), QJsonArray{}}});
+                           QJsonObject{{QStringLiteral("game"),
+                                        QJsonArray{QStringLiteral("--username"),
+                                                   QStringLiteral("${auth_player_name}")}},
+                                       {QStringLiteral("jvm"), QJsonArray{QStringLiteral("-Dbase.test=1")}}});
     }
     fixture.versionJson = QJsonDocument(versionRoot).toJson(QJsonDocument::Compact);
 
@@ -143,5 +146,95 @@ inline FakeInstallFixture registerFakeInstall(TestHttpServer &server, bool legac
                    fixture.assetData1);
     server.addFile(QStringLiteral("/resources/") + fixture.assetHash2.left(2) + QLatin1Char('/') + fixture.assetHash2,
                    fixture.assetData2);
+    return fixture;
+}
+
+struct FakeLoaderFixture {
+    bool quilt = false;
+    QString loaderVersion;
+    QString loaderId;
+    QString mainClass;
+    QString metaBasePath;
+    QUrl metaBaseUrl;
+    QString listPath;
+    QString profilePath;
+    QString asmJarPath;
+    QString asmSha1Path;
+    QString demoJarPath;
+    QByteArray asmJar = QByteArrayLiteral("fake-loader-asm");
+    QByteArray demoJar = QByteArrayLiteral("fake-loader-demo");
+    QByteArray profileJson;
+};
+
+inline FakeLoaderFixture registerFakeLoader(TestHttpServer &server,
+                                            bool quilt = false,
+                                            const QString &baseVersionId = QStringLiteral("1.20.1"))
+{
+    FakeLoaderFixture fixture;
+    fixture.quilt = quilt;
+    fixture.loaderVersion = quilt ? QStringLiteral("0.20.0-beta.9") : QStringLiteral("0.16.10");
+    fixture.loaderId = (quilt ? QStringLiteral("quilt-loader-") : QStringLiteral("fabric-loader-"))
+        + fixture.loaderVersion + QLatin1Char('-') + baseVersionId;
+    fixture.mainClass = quilt ? QStringLiteral("org.quiltmc.loader.impl.launch.knot.KnotClient")
+                              : QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient");
+    fixture.metaBasePath = quilt ? QStringLiteral("/quilt-meta/") : QStringLiteral("/fabric-meta/");
+    fixture.metaBaseUrl = server.url(fixture.metaBasePath);
+    const QString apiPrefix = quilt ? QStringLiteral("v3/versions/loader/") : QStringLiteral("v2/versions/loader/");
+    fixture.listPath = fixture.metaBasePath + apiPrefix + baseVersionId;
+    fixture.profilePath = fixture.listPath + QLatin1Char('/') + fixture.loaderVersion + QStringLiteral("/profile/json");
+
+    QJsonArray loaders;
+    if (!quilt) {
+        loaders.append(QJsonObject{
+            {QStringLiteral("loader"),
+             QJsonObject{{QStringLiteral("version"), QStringLiteral("9.9.9")},
+                         {QStringLiteral("stable"), false}}},
+        });
+        loaders.append(QJsonObject{
+            {QStringLiteral("loader"),
+             QJsonObject{{QStringLiteral("version"), fixture.loaderVersion},
+                         {QStringLiteral("stable"), true}}},
+        });
+    } else {
+        loaders.append(QJsonObject{
+            {QStringLiteral("loader"), QJsonObject{{QStringLiteral("version"), fixture.loaderVersion}}},
+        });
+    }
+    server.addFile(fixture.listPath, QJsonDocument(loaders).toJson(QJsonDocument::Compact));
+
+    const QString mavenPath = fixture.metaBasePath + QStringLiteral("maven/");
+    fixture.asmJarPath = mavenPath + QStringLiteral("org/ow2/asm/asm/9.5/asm-9.5.jar");
+    fixture.asmSha1Path = fixture.asmJarPath + QStringLiteral(".sha1");
+    fixture.demoJarPath = mavenPath + QStringLiteral("com/example/demo/2.0/demo-2.0.jar");
+    server.addFile(fixture.asmJarPath, fixture.asmJar);
+    server.addFile(fixture.asmSha1Path,
+                   TestHttpServer::sha1(fixture.asmJar) + QByteArrayLiteral("\n"));
+    server.addFile(fixture.demoJarPath, fixture.demoJar);
+
+    const QString mavenBaseUrl = server.url(mavenPath).toString();
+    const QJsonArray libraries{
+        QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("org.ow2.asm:asm:9.5")},
+            {QStringLiteral("url"), mavenBaseUrl},
+        },
+        QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("com.example:demo:2.0")},
+            {QStringLiteral("url"), mavenBaseUrl},
+            {QStringLiteral("sha1"), QString::fromLatin1(TestHttpServer::sha1(fixture.demoJar))},
+            {QStringLiteral("size"), fixture.demoJar.size()},
+        },
+    };
+    const QJsonObject profile{
+        {QStringLiteral("id"), fixture.loaderId},
+        {QStringLiteral("inheritsFrom"), baseVersionId},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), fixture.mainClass},
+        {QStringLiteral("arguments"),
+         QJsonObject{{QStringLiteral("game"), QJsonArray{}},
+                     {QStringLiteral("jvm"), QJsonArray{QStringLiteral("-Dloader.test=1")}}}},
+        {QStringLiteral("libraries"), libraries},
+    };
+    fixture.profileJson = QJsonDocument(profile).toJson(QJsonDocument::Compact);
+    server.addFile(fixture.profilePath, fixture.profileJson);
     return fixture;
 }

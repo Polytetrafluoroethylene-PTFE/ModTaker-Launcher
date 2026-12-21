@@ -64,6 +64,7 @@ private:
     QLineEdit *m_nickEdit = nullptr;
     QLineEdit *m_javaEdit = nullptr;
     QComboBox *m_installVersionCombo = nullptr;
+    QComboBox *m_loaderCombo = nullptr;
     QProgressBar *m_installProgress = nullptr;
     QPushButton *m_browseDataDirectoryButton = nullptr;
     QPushButton *m_browseJavaButton = nullptr;

@@ -42,6 +42,7 @@ private slots:
     void rejectsVersionWithoutArguments();
     void rejectsInvalidLegacyArguments();
     void rejectsMalformedLibrary();
+    void parsesMavenLibraries();
     void rejectsInvalidJson();
 };
 
@@ -353,6 +354,55 @@ void MetadataTest::rejectsMalformedLibrary()
     const auto version = VersionInfo::fromJson(root);
     QVERIFY(!version.isOk());
     QVERIFY(version.error().contains(QStringLiteral("libraries[0].downloads")));
+}
+
+void MetadataTest::parsesMavenLibraries()
+{
+    QJsonObject root = loadVersionObject(QStringLiteral("1.20.1.json"));
+    QVERIFY(!root.isEmpty());
+
+    QJsonArray libraries = root.value(QStringLiteral("libraries")).toArray();
+    const QString sha1 = QStringLiteral("0123456789abcdef0123456789abcdef01234567");
+    libraries.append(QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("org.ow2.asm:asm:9.7.1")},
+        {QStringLiteral("url"), QStringLiteral("https://maven.example/")},
+        {QStringLiteral("sha1"), sha1},
+    });
+    libraries.append(QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("org.example:lib:1.0")},
+        {QStringLiteral("url"), QStringLiteral("https://maven.example/base")},
+        {QStringLiteral("sha1"), sha1},
+        {QStringLiteral("size"), 42},
+    });
+    root.insert(QStringLiteral("libraries"), libraries);
+
+    const auto parsed = VersionInfo::fromJson(root);
+    QVERIFY2(parsed.isOk(), qPrintable(parsed.error()));
+    const auto &parsedLibraries = parsed.value().libraries;
+    QCOMPARE(parsedLibraries.size(), libraries.size());
+
+    const LibraryInfo &asmLibrary = parsedLibraries.at(parsedLibraries.size() - 2);
+    QVERIFY(asmLibrary.artifact.has_value());
+    QCOMPARE(asmLibrary.artifact->path, QStringLiteral("org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"));
+    QCOMPARE(asmLibrary.artifact->url,
+             QStringLiteral("https://maven.example/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"));
+    QCOMPARE(asmLibrary.artifact->sha1, sha1);
+    QCOMPARE(asmLibrary.artifact->size, qint64(-1));
+
+    const LibraryInfo &sizedLibrary = parsedLibraries.last();
+    QVERIFY(sizedLibrary.artifact.has_value());
+    QCOMPARE(sizedLibrary.artifact->url,
+             QStringLiteral("https://maven.example/base/org/example/lib/1.0/lib-1.0.jar"));
+    QCOMPARE(sizedLibrary.artifact->size, qint64(42));
+
+    QJsonObject missingSha1{{QStringLiteral("name"), QStringLiteral("org.example:lib:1.0")},
+                            {QStringLiteral("url"), QStringLiteral("https://maven.example/")}};
+    QJsonArray brokenLibraries{libraries.at(0), missingSha1};
+    QJsonObject broken = root;
+    broken.insert(QStringLiteral("libraries"), brokenLibraries);
+    const auto missingResult = VersionInfo::fromJson(broken);
+    QVERIFY(!missingResult.isOk());
+    QVERIFY(missingResult.error().contains(QStringLiteral("sha1")));
 }
 
 void MetadataTest::rejectsInvalidJson()

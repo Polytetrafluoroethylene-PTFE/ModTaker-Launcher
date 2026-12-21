@@ -9,7 +9,7 @@ La raíz de datos (`dataRoot`) contiene los datos compartidos entre instancias y
 ```text
 <dataRoot>/
   store/<aa>/<sha1>                  # objetos inmutables por SHA1 (descargas, nativas, futuros mods)
-  versions/<id>/<id>.json            # symlink -> store
+  versions/<id>/<id>.json            # symlink -> store (vanilla); JSON fusionado regular (loader)
   versions/<id>/<id>.jar             # symlink -> store
   libraries/...                      # symlinks -> store
   assets/indexes/<id>.json           # symlink -> store
@@ -27,13 +27,13 @@ Las instancias no copian `versions`, `libraries` ni `assets`: el lanzamiento ref
 
 - **`src/core/common/`**: `Result<T>` para propagar errores y utilidades de parseo JSON.
 - **`src/core/meta/`**:
-  - `VersionManifest` / `VersionInfo` / `AssetIndex`: parseo y validación de manifiesto, JSON de versión e índice de assets.
+  - `VersionManifest` / `VersionInfo` / `AssetIndex`: parseo y validación de manifiesto, JSON de versión e índice de assets. `VersionInfo` acepta librerías con `downloads` clásicos y librerías Maven con `url`/`sha1` (y `size` opcional) en la raíz.
   - `RuleEvaluator` + `Environment`: reglas `allow`/`disallow` por SO, arquitectura y features.
   - `MavenCoordinate` / `LibraryResolver`: coordenadas Maven y separación entre librerías de classpath y `nativeJars`.
 - **`src/core/store/content_store.{hpp,cpp}`**: store de contenido por SHA1. Valida el hash, escribe objetos de forma atómica, reutiliza o repara objetos existentes solo tras verificar su SHA1 y crea symlinks relativos (con fallback a copia en Windows) sin pisar archivos regulares salvo reemplazo explícito. `storeFile`/`storeBytes` y `linkObject` son la base para descargas, nativas y futuros mods.
 - **`src/core/net/download_queue.{hpp,cpp}`**: cola asíncrona con `QNetworkAccessManager` (4 descargas concurrentes). Omite archivos ya válidos (tamaño + SHA1), escribe a `.part`, verifica y renombra; ante error aborta, limpia `.part` y emite `failed`. Con `setStoreRoot`, reutiliza objetos válidos del store para enlazar destinos sin descargar y, tras verificar una descarga, la mueve al store y crea el symlink en el destino.
 - **`src/core/instances/instances.{hpp,cpp}`**: descubre `instances/*/instance.json`, crea instancias validando nombre seguro y versión instalada, actualiza solo `versionId` conservando el resto del JSON, elimina la carpeta de una instancia sin seguir symlinks ni tocar datos compartidos/store, y construye `LaunchPaths` con `.minecraft/` y `natives/` de la instancia y datos compartidos de la raíz.
-- **`src/core/install/version_installer.{hpp,cpp}`**: orquesta la instalación (`fetchManifest`, `install`). Activa el store en `<dataRoot>/store`, descarga el JSON de versión verificado contra el SHA1 del manifiesto, parsea `VersionInfo`, resuelve librerías con `Environment::current()` y encola cliente, librerías, índice de assets y objetos únicos de assets. Emite `manifestReady`/`manifestFailed`, `progress`, `statusChanged`, `finished` y `failed`. `InstallOptions` permite cambiar las URLs base en tests.
+- **`src/core/install/version_installer.{hpp,cpp}`**: orquesta la instalación (`fetchManifest`, `install` con `LoaderKind`). Activa el store en `<dataRoot>/store`, descarga el JSON de versión verificado contra el SHA1 del manifiesto, parsea `VersionInfo`, resuelve librerías con `Environment::current()` y encola cliente, librerías, índice de assets y objetos únicos de assets. Con Fabric/Quilt, tras instalar la base consulta la lista de loaders, descarga el perfil, obtiene los `.sha1` Maven que falten, fusiona argumentos y librerías (priorizando las del loader y deduplicando por `group:artifact`) en `versions/<loaderId>/<loaderId>.json` y descarga el jar del cliente y las librerías del loader. Emite `manifestReady`/`manifestFailed`, `progress`, `statusChanged`, `finished` y `failed`. `InstallOptions` permite cambiar las URLs base en tests.
 - **`src/core/launch/`**:
   - `CommandBuilder`: función pura que construye los argumentos JVM y del juego, sustituyendo placeholders y validando features. En versiones antiguas sin `arguments.jvm` aplica los argumentos JVM base (`-Djava.library.path`, `-cp` y datos del launcher).
   - `installed_version`: escaneo de `versions/*/*.json` de la raíz compartida y preflight de archivos faltantes.
@@ -47,8 +47,8 @@ Las instancias no copian `versions`, `libraries` ni `assets`: el lanzamiento ref
 ### Instalación
 
 1. La ventana pide el manifiesto al abrirse y rellena el combo con las releases compatibles (1.7.10+ y 26.x+). En 26.x se ignoran los argumentos `default-user-jvm` del manifiesto porque el Java lo elige el usuario.
-2. Al pulsar **Instalar**, `VersionInstaller` descarga el JSON de la versión, el índice de assets y todos los archivos del juego en la raíz compartida, mostrando progreso en la barra. Los archivos quedan como symlinks al store y no se crean instancias automáticamente.
-3. Al terminar, la UI refresca versiones e instancias instaladas.
+2. Al pulsar **Instalar**, `VersionInstaller` descarga el JSON de la versión, el índice de assets y todos los archivos del juego en la raíz compartida, mostrando progreso en la barra. Los archivos quedan como symlinks al store y no se crean instancias automáticamente. Si se eligió Fabric o Quilt, a continuación descarga el perfil del loader, valida y completa los hashes de sus librerías Maven, genera el JSON fusionado y descarga el jar del cliente y las librerías que falten.
+3. Al terminar, la UI refresca versiones e instancias instaladas y selecciona la versión instalada (la del loader si se eligió uno).
 
 ### Instancias
 
@@ -67,4 +67,4 @@ Las instancias no copian `versions`, `libraries` ni `assets`: el lanzamiento ref
 
 ## Capa UI
 
-`src/ui/main_window.{hpp,cpp}` contiene todo el formulario (carpeta de datos, instancias con Nueva/Eliminar, versión de la instancia, instalador con botón Cancelar, nick, Java, botones, estado, barra de progreso y log). Persiste `dataDirectory` (con `gameDirectory` como fallback antiguo), `selectedInstance`, nick, Java y versión a instalar con `QSettings`, y recibe `InstallOptions` y una ruta de ajustes opcional en el constructor para poder probarse contra el servidor HTTP local sin tocar la configuración real.
+`src/ui/main_window.{hpp,cpp}` contiene todo el formulario (carpeta de datos, instancias con Nueva/Eliminar, versión de la instancia, instalador con selector de loader y botón Cancelar, nick, Java, botones, estado, barra de progreso y log). Persiste `dataDirectory` (con `gameDirectory` como fallback antiguo), `selectedInstance`, nick, Java y versión a instalar con `QSettings`, y recibe `InstallOptions` y una ruta de ajustes opcional en el constructor para poder probarse contra el servidor HTTP local sin tocar la configuración real.

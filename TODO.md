@@ -1,5 +1,11 @@
 # TODO
 
+## Loaders
+
+- [ ] Selector de versión de loader (ahora Fabric usa la última estable y Quilt la primera disponible).
+- [ ] Forge y NeoForge (instalador con procesadores y librerías generadas).
+- [ ] Repositorios Maven sin sidecar `.sha1` (hoy se reporta error claro al instalar).
+
 ## Soporte de mods
 
 - [ ] Gestión de mods por instancia en `instances/<id>/.minecraft/mods/`.

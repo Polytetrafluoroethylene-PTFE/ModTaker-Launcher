@@ -4,6 +4,7 @@
 #include "version_info.hpp"
 
 #include "common/path_validation.hpp"
+#include "meta/maven_coordinate.hpp"
 
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -138,38 +139,76 @@ Result<LibraryInfo> parseLibrary(const QJsonValue &value, qsizetype index)
     library.rules = rules.value();
 
     const QJsonValue downloadsValue = object.value(QStringLiteral("downloads"));
-    if (!downloadsValue.isObject()) {
-        return Result<LibraryInfo>::failure(QStringLiteral("%1.downloads must be an object").arg(context));
-    }
-    const QJsonObject downloads = downloadsValue.toObject();
-
-    if (downloads.contains(QStringLiteral("artifact"))) {
-        auto artifact = parseArtifact(downloads.value(QStringLiteral("artifact")), context + QStringLiteral(".downloads.artifact"));
-        if (!artifact) {
-            return Result<LibraryInfo>::failure(artifact.error());
+    if (downloadsValue.isUndefined() || downloadsValue.isNull()) {
+        if (!object.contains(QStringLiteral("url")) || !object.contains(QStringLiteral("sha1"))) {
+            return Result<LibraryInfo>::failure(
+                QStringLiteral("%1.downloads must be an object (or Maven fields url and sha1)").arg(context));
         }
-        library.artifact = artifact.value();
-    }
-
-    if (downloads.contains(QStringLiteral("classifiers"))) {
-        const QJsonValue classifiersValue = downloads.value(QStringLiteral("classifiers"));
-        if (!classifiersValue.isObject()) {
-            return Result<LibraryInfo>::failure(QStringLiteral("%1.downloads.classifiers must be an object").arg(context));
+        auto url = requireString(object, QStringLiteral("url"), context);
+        if (!url) {
+            return Result<LibraryInfo>::failure(url.error());
         }
-        const QJsonObject classifiers = classifiersValue.toObject();
-        for (auto it = classifiers.begin(); it != classifiers.end(); ++it) {
-            auto artifact = parseArtifact(
-                it.value(), QStringLiteral("%1.downloads.classifiers.%2").arg(context, it.key()));
+        auto sha1 = requireString(object, QStringLiteral("sha1"), context);
+        if (!sha1) {
+            return Result<LibraryInfo>::failure(sha1.error());
+        }
+        auto coordinate = MavenCoordinate::parse(library.name);
+        if (!coordinate) {
+            return Result<LibraryInfo>::failure(
+                QStringLiteral("%1.name: %2").arg(context, coordinate.error()));
+        }
+
+        QString baseUrl = url.value();
+        if (!baseUrl.endsWith(QLatin1Char('/'))) {
+            baseUrl += QLatin1Char('/');
+        }
+        ArtifactInfo artifact;
+        artifact.path = coordinate.value().relativePath();
+        artifact.url = baseUrl + artifact.path;
+        artifact.sha1 = sha1.value();
+        artifact.size = -1;
+        if (object.contains(QStringLiteral("size")) && !object.value(QStringLiteral("size")).isNull()) {
+            auto size = requireSize(object, QStringLiteral("size"), context);
+            if (!size) {
+                return Result<LibraryInfo>::failure(size.error());
+            }
+            artifact.size = size.value();
+        }
+        library.artifact = artifact;
+    } else {
+        if (!downloadsValue.isObject()) {
+            return Result<LibraryInfo>::failure(QStringLiteral("%1.downloads must be an object").arg(context));
+        }
+        const QJsonObject downloads = downloadsValue.toObject();
+
+        if (downloads.contains(QStringLiteral("artifact"))) {
+            auto artifact = parseArtifact(downloads.value(QStringLiteral("artifact")), context + QStringLiteral(".downloads.artifact"));
             if (!artifact) {
                 return Result<LibraryInfo>::failure(artifact.error());
             }
-            library.classifiers.insert(it.key(), artifact.value());
+            library.artifact = artifact.value();
         }
-    }
 
-    if (!library.artifact.has_value() && library.classifiers.isEmpty()) {
-        return Result<LibraryInfo>::failure(
-            QStringLiteral("%1.downloads must contain an artifact or classifiers").arg(context));
+        if (downloads.contains(QStringLiteral("classifiers"))) {
+            const QJsonValue classifiersValue = downloads.value(QStringLiteral("classifiers"));
+            if (!classifiersValue.isObject()) {
+                return Result<LibraryInfo>::failure(QStringLiteral("%1.downloads.classifiers must be an object").arg(context));
+            }
+            const QJsonObject classifiers = classifiersValue.toObject();
+            for (auto it = classifiers.begin(); it != classifiers.end(); ++it) {
+                auto artifact = parseArtifact(
+                    it.value(), QStringLiteral("%1.downloads.classifiers.%2").arg(context, it.key()));
+                if (!artifact) {
+                    return Result<LibraryInfo>::failure(artifact.error());
+                }
+                library.classifiers.insert(it.key(), artifact.value());
+            }
+        }
+
+        if (!library.artifact.has_value() && library.classifiers.isEmpty()) {
+            return Result<LibraryInfo>::failure(
+                QStringLiteral("%1.downloads must contain an artifact or classifiers").arg(context));
+        }
     }
 
     if (object.contains(QStringLiteral("natives"))) {

@@ -3,6 +3,8 @@
 
 #include <QtTest>
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include "fixture_utils.hpp"
 #include "meta/library_resolver.hpp"
 #include "meta/maven_coordinate.hpp"
@@ -83,6 +85,7 @@ private slots:
     void disallowedLibraryIsSkipped();
     void artifactPathTraversalIsRejected();
     void mavenFallbackWhenArtifactPathIsMissing();
+    void resolvesMavenLibraryWithoutDownloads();
 };
 
 void LibrariesTest::mavenCoordinateBuildsRelativePath()
@@ -383,6 +386,46 @@ void LibrariesTest::mavenFallbackWhenArtifactPathIsMissing()
              QStringLiteral("org/example/demo/2.0/demo-2.0.jar"));
     QCOMPARE(resolved.value().nativeJars.first().relativePath,
              QStringLiteral("org/example/demo/2.0/demo-2.0-natives-linux-64.jar"));
+}
+
+void LibrariesTest::resolvesMavenLibraryWithoutDownloads()
+{
+    const QString sha1 = QStringLiteral("0123456789abcdef0123456789abcdef01234567");
+    const QJsonObject root{
+        {QStringLiteral("id"), QStringLiteral("loader-test")},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), QStringLiteral("com.example.Main")},
+        {QStringLiteral("assets"), QStringLiteral("test")},
+        {QStringLiteral("assetIndex"),
+         QJsonObject{{QStringLiteral("id"), QStringLiteral("test")},
+                     {QStringLiteral("url"), QStringLiteral("https://example.invalid/index.json")},
+                     {QStringLiteral("sha1"), sha1},
+                     {QStringLiteral("size"), 1}}},
+        {QStringLiteral("downloads"),
+         QJsonObject{{QStringLiteral("client"),
+                      QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.invalid/client.jar")},
+                                  {QStringLiteral("sha1"), sha1},
+                                  {QStringLiteral("size"), 1}}}}},
+        {QStringLiteral("javaVersion"), QJsonObject{{QStringLiteral("majorVersion"), 17}}},
+        {QStringLiteral("libraries"),
+         QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("org.ow2.asm:asm:9.5")},
+                                {QStringLiteral("url"), QStringLiteral("https://maven.example/")},
+                                {QStringLiteral("sha1"), sha1}}}},
+        {QStringLiteral("arguments"),
+         QJsonObject{{QStringLiteral("game"), QJsonArray{}}, {QStringLiteral("jvm"), QJsonArray{}}}},
+    };
+
+    const auto version = VersionInfo::fromJson(root);
+    QVERIFY2(version.isOk(), qPrintable(version.error()));
+    const auto resolved = resolveLibraries(version.value().libraries, makeEnvironment(QStringLiteral("linux")));
+    QVERIFY2(resolved.isOk(), qPrintable(resolved.error()));
+    QCOMPARE(resolved.value().classpath.size(), 1);
+    const ResolvedArtifact &artifact = resolved.value().classpath.first();
+    QCOMPARE(artifact.name, QStringLiteral("org.ow2.asm:asm:9.5"));
+    QCOMPARE(artifact.relativePath, QStringLiteral("org/ow2/asm/asm/9.5/asm-9.5.jar"));
+    QCOMPARE(artifact.url, QStringLiteral("https://maven.example/org/ow2/asm/asm/9.5/asm-9.5.jar"));
+    QCOMPARE(artifact.sha1, sha1);
+    QCOMPARE(artifact.size, qint64(-1));
 }
 
 QTEST_GUILESS_MAIN(LibrariesTest)
